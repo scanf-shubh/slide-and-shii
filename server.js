@@ -1,11 +1,15 @@
+// VOX Parkour server: static hosting + WebSocket rooms on one port.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 8080;
+const PORT = parseInt(process.env.PORT, 10) || 8080;
+const HOST = process.env.HOST || '0.0.0.0'; // listen on all interfaces so other devices can connect
 const ROOT = __dirname;
-const MAX_PLAYERS = 10;
+const MAX_PLAYERS = 10; // must match MAX_PLAYERS in js/game.js (was 4 -> caused "room full")
+const HEARTBEAT_MS = 25000; // keeps proxies (Render/Railway/ngrok/Cloudflare) from dropping idle sockets
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -19,26 +23,34 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
 };
 
+const rooms = new Map();
+let nextId = 1;
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch (e) { res.writeHead(400); return res.end('Bad request'); }
+
   if (url.pathname === '/api/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, rooms: rooms.size }));
-    return;
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+    });
+    return res.end(JSON.stringify({ ok: true, rooms: rooms.size }));
   }
-  let file = decodeURIComponent(url.pathname);
+
+  let file;
+  try { file = decodeURIComponent(url.pathname); } catch (e) { res.writeHead(400); return res.end('Bad request'); }
   if (file === '/') file = '/index.html';
   const target = path.normalize(path.join(ROOT, file));
-  if (!target.startsWith(ROOT)) {
+  if (target !== ROOT && !target.startsWith(ROOT + path.sep)) {
     res.writeHead(403);
-    res.end('Forbidden');
-    return;
+    return res.end('Forbidden');
   }
   fs.readFile(target, (err, data) => {
     if (err) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Not found');
-      return;
+      return res.end('Not found');
     }
     const ext = path.extname(target).toLowerCase();
     const noStore = ext === '.html' || ext === '.js' || ext === '.css' || ext === '.json';
@@ -50,22 +62,11 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server });
-const rooms = new Map();
-let nextId = 1;
-
-function code() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let s = '';
-  for (let i = 0; i < 5; i++) s += chars[(Math.random() * chars.length) | 0];
-  return s;
-}
+const wss = new WebSocketServer({ server, maxPayload: 1024 * 1024 });
 
 function send(ws, msg) {
   if (ws && ws.readyState === 1) {
-    try {
-      ws.send(JSON.stringify(msg));
-    } catch (e) {}
+    try { ws.send(JSON.stringify(msg)); } catch (e) {}
   }
 }
 
@@ -77,20 +78,21 @@ function broadcast(room, msg, exceptId) {
 
 wss.on('connection', (ws) => {
   const id = 's_' + nextId++;
-  ws.meta = { id: id, room: null };
+  ws.meta = { id, room: null };
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('error', () => {});
 
-  send(ws, { type: 'hello', id: id });
+  send(ws, { type: 'hello', id });
 
   ws.on('message', (raw) => {
+    ws.isAlive = true;
     let msg;
-    try {
-      msg = JSON.parse(raw.toString());
-    } catch (e) {
-      return;
-    }
+    try { msg = JSON.parse(raw.toString()); } catch (e) { return; }
     if (!msg || !msg.type) return;
 
     if (msg.type === 'join_room') {
+      if (ws.meta.room) return; // already joined
       const rc = String(msg.room || 'MAIN').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'MAIN';
       let room = rooms.get(rc);
       if (!room) {
@@ -103,10 +105,10 @@ wss.on('connection', (ws) => {
       }
       const isHost = room.clients.size === 0;
       if (isHost) room.hostId = id;
-      room.clients.set(id, { ws: ws, name: String(msg.name || 'Player').slice(0, 16), skin: msg.skin || 'steve' });
+      room.clients.set(id, { ws, name: String(msg.name || 'Player').slice(0, 16), skin: msg.skin || 'steve' });
       ws.meta.room = rc;
-      send(ws, { type: 'welcome', id: id, isHost: isHost, room: rc });
-      broadcast(room, { type: 'player_joined', id: id }, id);
+      send(ws, { type: 'welcome', id, isHost, room: rc });
+      broadcast(room, { type: 'player_joined', id }, id);
       return;
     }
 
@@ -134,22 +136,40 @@ wss.on('connection', (ws) => {
     const room = rooms.get(rc);
     if (!room) return;
     room.clients.delete(id);
-    broadcast(room, { type: 'player_left', id: id });
-    if (room.hostId === id) {
-      const first = room.clients.keys().next();
-      if (first.done) {
-        rooms.delete(rc);
-      } else {
-        room.hostId = first.value;
-        broadcast(room, { type: 'host_changed', id: room.hostId });
-      }
+    broadcast(room, { type: 'player_left', id });
+    if (room.clients.size === 0) {
+      rooms.delete(rc);
+      return;
     }
-    if (room.clients.size === 0) rooms.delete(rc);
+    if (room.hostId === id) {
+      room.hostId = room.clients.keys().next().value;
+      broadcast(room, { type: 'host_changed', id: room.hostId });
+    }
   });
 });
 
-server.listen(PORT, () => {
+// Drop dead connections (phones that lost wifi, closed laptops) so rooms don't fill with ghosts.
+const heartbeat = setInterval(() => {
+  wss.clients.forEach((ws) => {
+    if (ws.isAlive === false) return ws.terminate();
+    ws.isAlive = false;
+    try { ws.ping(); } catch (e) {}
+  });
+}, HEARTBEAT_MS);
+wss.on('close', () => clearInterval(heartbeat));
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') console.error(`Port ${PORT} is already in use. Close the other server or run: PORT=3000 node server.js`);
+  else console.error(err);
+  process.exit(1);
+});
+
+process.on('uncaughtException', (e) => console.error('uncaught:', e));
+
+server.listen(PORT, HOST, () => {
   console.log('VOX Parkour server running:');
-  console.log('  http://localhost:' + PORT);
-  console.log('  WebSocket + static hosting on the same port');
+  console.log('  Local:   http://localhost:' + PORT);
+  Object.values(os.networkInterfaces()).flat().forEach((i) => {
+    if (i && i.family === 'IPv4' && !i.internal) console.log('  Network: http://' + i.address + ':' + PORT + '   <- share this with friends on the same wifi');
+  });
 });
