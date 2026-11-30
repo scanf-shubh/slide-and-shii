@@ -3153,8 +3153,14 @@
         const code = makeCode();
         let res;
         if (this.serverAvailable) {
-          res = await this.net.connectWS(undefined, code, this.playerInfo());
-          this.netMode = 'LAN';
+          try {
+            res = await this.net.connectWS(undefined, code, this.playerInfo());
+            this.netMode = 'LAN';
+          } catch (e) {
+            this.net.disconnect();
+            res = await this.net.hostPeer(this.playerInfo(), code);
+            this.netMode = 'PeerJS';
+          }
         } else {
           res = await this.net.hostPeer(this.playerInfo(), code);
           this.netMode = 'PeerJS';
@@ -3198,8 +3204,14 @@
         VOX.UI.showConnecting('Joining ' + clean + '…');
         let res;
         if (this.serverAvailable) {
-          res = await this.net.connectWS(undefined, clean, this.playerInfo());
-          this.netMode = 'LAN';
+          try {
+            res = await this.net.connectWS(undefined, clean, this.playerInfo());
+            this.netMode = 'LAN';
+          } catch (e) {
+            this.net.disconnect();
+            res = await this.net.joinPeer(clean, this.playerInfo());
+            this.netMode = 'PeerJS';
+          }
         } else {
           res = await this.net.joinPeer(clean, this.playerInfo());
           this.netMode = 'PeerJS';
@@ -3392,7 +3404,16 @@
       if (!msg || !msg.type) return;
       const t = msg.type;
       if (t === 'hello') {
-        if (this.isHost() && this.state === 'lobby') {
+        if (this.isHost()) {
+          if (this.state !== 'lobby') {
+            this.net.sendTo(msg.id, { type: 'room_closed' });
+            return;
+          }
+          const maxP = this.room && this.room.mode === 'survival' ? 5 : MAX_PLAYERS;
+          if (this.room.players.length >= maxP && !this.room.players.find((p) => p.id === msg.id)) {
+            this.net.sendTo(msg.id, { type: 'room_full' });
+            return;
+          }
           this.upsertPlayer(msg.id, { name: msg.name, skin: msg.skin, color: msg.color });
           this.net.sendTo(msg.id, {
             type: 'welcome', id: msg.id, isHost: false,
@@ -3515,6 +3536,11 @@
       }
       if (t === 'room_full') {
         VOX.UI.toast('Room is full', '#ff5b5b');
+        this.leaveRoom();
+        return;
+      }
+      if (t === 'room_closed') {
+        VOX.UI.toast('Room is not accepting players', '#ff5b5b');
         this.leaveRoom();
         return;
       }

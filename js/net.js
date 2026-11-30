@@ -74,8 +74,16 @@
         this.hasServer = false;
         return false;
       }
+      const host = String(location.hostname || '').toLowerCase();
+      if (host.endsWith('github.io') || host.endsWith('githubusercontent.com')) {
+        this.hasServer = false;
+        return false;
+      }
       try {
-        const res = await fetch('/api/health', { cache: 'no-store' });
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const t = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+        const res = await fetch('/api/health', { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+        if (t) clearTimeout(t);
         if (res.ok) {
           const j = await res.json();
           this.hasServer = !!j.ok;
