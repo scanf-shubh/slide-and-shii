@@ -45,26 +45,6 @@
     });
   }
 
-  // STUN alone cannot connect two players behind strict NATs / mobile data / school wifi -> "Timed out".
-  // TURN relays the traffic so the join always works. To use your OWN TURN account (recommended), define
-  // window.VOX_ICE_SERVERS = [...] in index.html before js/net.js.
-  const ICE_SERVERS = global.VOX_ICE_SERVERS || [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
-    {
-      urls: [
-        'turn:openrelay.metered.ca:80',
-        'turn:openrelay.metered.ca:443',
-        'turn:openrelay.metered.ca:443?transport=tcp',
-        'turns:openrelay.metered.ca:443?transport=tcp',
-      ],
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-  ];
-
   class NetManager {
     constructor() {
       this.mode = 'offline'; // 'offline' | 'ws' | 'peer-host' | 'peer-client'
@@ -220,7 +200,12 @@
       return new Promise((resolve, reject) => {
         const peer = new Peer(peerId, {
           debug: 0,
-          config: { iceServers: ICE_SERVERS, iceCandidatePoolSize: 4 },
+          config: {
+            iceServers: [
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' },
+            ],
+          },
         });
         this.peer = peer;
         this.mode = 'peer-host';
@@ -231,7 +216,7 @@
         const timeout = setTimeout(() => {
           reject(new Error('Could not reach PeerJS room server. Try again or use LAN server.js.'));
           this.disconnect();
-        }, 15000);
+        }, 9000);
 
         peer.on('open', () => {
           clearTimeout(timeout);
@@ -303,7 +288,12 @@
         };
         const peer = new Peer(undefined, {
           debug: 0,
-          config: { iceServers: ICE_SERVERS, iceCandidatePoolSize: 4 },
+          config: {
+            iceServers: [
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' },
+            ],
+          },
         });
         this.peer = peer;
         this.mode = 'peer-client';
@@ -312,21 +302,11 @@
 
         const timeout = setTimeout(() => {
           fail(new Error('Timed out joining room ' + code + '. Check the code and ask host to keep their tab open.'));
-        }, 30000);
+        }, 10000);
 
         peer.on('open', () => {
           const conn = peer.connect('voxarena-' + code, { reliable: true });
           this.hostConn = conn;
-
-          const iceWatch = setInterval(() => {
-            if (settled || conn.open) { clearInterval(iceWatch); return; }
-            const pc = conn.peerConnection;
-            if (pc && (pc.iceConnectionState === 'failed' || pc.connectionState === 'failed')) {
-              clearInterval(iceWatch);
-              clearTimeout(timeout);
-              fail(new Error('Connection to host was blocked by the network (ICE failed). Both players should refresh and try again, or switch networks.'));
-            }
-          }, 500);
 
           conn.on('open', () => {
             conn.send({ type: 'join', name: playerInfo.name, skin: playerInfo.skin, color: playerInfo.color });
