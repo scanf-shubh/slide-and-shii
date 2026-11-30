@@ -63,6 +63,10 @@
       case 'break':
         tone(140, 0.09, 'square', 0.11, 60);
         break;
+      case 'crack':
+        tone(210, 0.045, 'square', 0.075, 130);
+        tone(95, 0.07, 'sawtooth', 0.05, 52, 0.012);
+        break;
       case 'jump':
         tone(310, 0.08, 'triangle', 0.06, 480);
         break;
