@@ -45,15 +45,6 @@
     });
   }
 
-  // STUN alone fails on mobile data / strict wifi / college networks (=> "timed out").
-  // TURN relays traffic when a direct connection is impossible.
-  const ICE_SERVERS = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
-    { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
-  ];
-
   class NetManager {
     constructor() {
       this.mode = 'offline'; // 'offline' | 'ws' | 'peer-host' | 'peer-client'
@@ -84,7 +75,7 @@
         return false;
       }
       try {
-        const res = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(3000) : undefined });
+        const res = await fetch('/api/health', { cache: 'no-store' });
         if (res.ok) {
           const j = await res.json();
           this.hasServer = !!j.ok;
@@ -137,7 +128,7 @@
         const timeout = setTimeout(() => {
           reject(new Error('WebSocket connection timed out.'));
           this.disconnect();
-        }, 10000);
+        }, 6000);
 
         ws.onopen = () => {
           clearTimeout(timeout);
@@ -201,7 +192,12 @@
       return new Promise((resolve, reject) => {
         const peer = new Peer(peerId, {
           debug: 0,
-          config: { iceServers: ICE_SERVERS },
+          config: {
+            iceServers: [
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' },
+            ],
+          },
         });
         this.peer = peer;
         this.mode = 'peer-host';
@@ -284,7 +280,12 @@
         };
         const peer = new Peer(undefined, {
           debug: 0,
-          config: { iceServers: ICE_SERVERS },
+          config: {
+            iceServers: [
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' },
+            ],
+          },
         });
         this.peer = peer;
         this.mode = 'peer-client';
@@ -293,7 +294,7 @@
 
         const timeout = setTimeout(() => {
           fail(new Error('Timed out joining room ' + code + '. Check the code and ask host to keep their tab open.'));
-        }, 20000);
+        }, 10000);
 
         peer.on('open', () => {
           const conn = peer.connect('voxarena-' + code, { reliable: true });

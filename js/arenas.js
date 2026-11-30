@@ -422,6 +422,38 @@
     },
   };
 
+  const survival = {
+    id: 'survival', name: 'Survival Outpost', mode: 'pvp', allowBuild: true, noEnclose: true, isNew: true,
+    desc: 'Co-op survival arena. Build a fort, survive 10 bot waves, revive teammates.',
+    skyTop: '#2b4e7a', skyBot: '#b9d8f2', fogColor: 0xb9d8f2,
+    theme: { skyTop: '#2b4e7a', skyBottom: '#b9d8f2', fog: 0xb9d8f2, fogNear: 70, fogFar: 260, hemiSky: 0xe4f2ff, hemiGround: 0x4a6240, sunColor: 0xfff2d8, sunIntensity: 1.0, clouds: 12 },
+    voidY: -20,
+    spawns: [
+      { x: 0, y: 0.02, z: 8, yaw: 0, team: 'blue' },
+      { x: -6, y: 0.02, z: 8, yaw: 0, team: 'blue' },
+      { x: 6, y: 0.02, z: 8, yaw: 0, team: 'blue' },
+      { x: -3, y: 0.02, z: 12, yaw: 0, team: 'blue' },
+      { x: 3, y: 0.02, z: 12, yaw: 0, team: 'blue' },
+      { x: 0, y: 0.02, z: -30, yaw: Math.PI, team: 'red' },
+      { x: -18, y: 0.02, z: -30, yaw: Math.PI, team: 'red' },
+      { x: 18, y: 0.02, z: -30, yaw: Math.PI, team: 'red' },
+      { x: -30, y: 0.02, z: 0, yaw: -Math.PI / 2, team: 'red' },
+      { x: 30, y: 0.02, z: 0, yaw: Math.PI / 2, team: 'red' },
+      { x: 0, y: 0.02, z: 30, yaw: 0, team: 'red' },
+      { x: -24, y: 0.02, z: 24, yaw: -Math.PI / 4, team: 'red' },
+    ],
+    build() {
+      const b = []; const S = 128, W = 14;
+      box(b, 0, 0, 0, S, S, 1, 'grass'); wallRing(b, S, W);
+      // central build pad
+      box(b, 0, 0.05, 0, 24, 24, 0.05, 'stone_brick');
+      // small cover
+      [[-12, -12], [12, -12], [-12, 12], [12, 12]].forEach(([x, z]) => { box(b, x, 1, z, 2, 2, 1, 'cobble'); });
+      [[-36, 0], [36, 0], [0, -36], [0, 36]].forEach(([x, z]) => { pillar(b, x, z, 3, 3, 3, 'log'); });
+      return b;
+    },
+  };
+
   const parkour = {
     id: 'parkour', name: 'Sky Parkour Race', mode: 'parkour', allowBuild: false,
     desc: 'Speedrun or race friends across grass, ice, slime bounce pads & neo-jumps!',
@@ -451,6 +483,6 @@
 
   VOX.Arenas = {
     field, courtyard, sumo, bridge, inferno, frostbite, dunes,
-    citadel, foundry, skyway, colosseum, reactor, ffa, parkour,
+    citadel, foundry, skyway, colosseum, reactor, ffa, survival, parkour,
   };
 })(window);

@@ -36,6 +36,13 @@
   const BOT_SKINS = ['shadow', 'cyber', 'crimson', 'emerald', 'paladin', 'steve'];
   const OFFLINE_BOTS = 10;
   const MAX_PLAYERS = 10;
+  const SURVIVAL_MAX_PLAYERS = 5;
+  const SURVIVAL_WAVES = 10;
+  const SURVIVAL_PREP = 30;
+  const PLAYER_MAX_HP = 24;
+  const POTION_MAX = 5;
+  const POTION_HEAL = 10;
+  const POTION_REFILL = 5;
   const LOADOUT_SLOTS = WEAPON_SLOTS;
 
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -92,6 +99,8 @@
     slidePressed: false, grappleHeld: false, grappleCD: 0, grappleRope: null, swingWeapon: 'sword',
     scoresVisible: false, ffaTime: 300,
     playerHook: null, arrows: [], arrowSeq: 0,
+    potions: POTION_MAX, potionCD: 0,
+    survival: null,
 
     saveProfile() {
       store('voxarena.profile', this.profile);
@@ -366,6 +375,7 @@
         this.inspectId = this.pickInspectTarget();
       }
       if (k === 'KeyM' && this.mode === 'creative') this.saveCreativeMap();
+      if (k === 'KeyQ' && this.state === 'playing') this.usePotion();
       if (k.indexOf('Digit') === 0) this.selectSlot(+k.slice(5) - 1);
     },
 
@@ -460,6 +470,8 @@
       if (!this.me) return;
       this.moveT += dt;
       this.updateMovers();
+      this.tickPotions(dt);
+      if (this.isSurvival()) this.tickSurvival(dt);
       const st = this.me.st;
       const bx = st.x, by = st.y, bz = st.z;
       if (this.hitPause > 0) {
@@ -604,9 +616,9 @@
     updateRespawn(now) {
       const me = this.me;
       if (!me) return;
-      if (me.dead && now >= me.deadUntil) {
+      if (me.dead && !me.downed && now >= me.deadUntil) {
         me.dead = false;
-        me.hp = C.MAX_HP;
+        me.hp = this.maxHpOf(me);
         me.invuln = 60;
         me.lastHit = 0;
         me.lastAttacker = null;
@@ -616,7 +628,7 @@
       }
       for (let i = 0; i < this.bots.length; i++) {
         const bot = this.bots[i];
-        if (bot.dead && now >= bot.deadUntil && this.state === 'playing') this.respawnBot(bot);
+        if (bot.dead && now >= bot.deadUntil && this.state === 'playing' && this.mode !== 'survival') this.respawnBot(bot);
       }
     },
 
@@ -693,16 +705,27 @@
       VOX.UI.toast('Back to the bridge', '#8be02a');
     },
 
-    isPvp() { return this.mode === 'duel' || this.mode === 'team' || this.mode === 'bot' || this.mode === 'ffa' || this.mode === 'creative'; },
+    isPvp() { return this.mode === 'duel' || this.mode === 'team' || this.mode === 'bot' || this.mode === 'ffa' || this.mode === 'creative' || this.mode === 'survival'; },
 
     isRace() { return this.mode === 'race'; },
+
+    isSurvival() { return this.mode === 'survival'; },
+
+    isCoop() { return this.mode === 'survival'; },
 
     canFight() { return this.isPvp() || this.isRace(); },
 
     isEnemy(p) {
-      if (!this.me) return false;
+      if (!this.me || !p) return false;
+      if (p.id === this.me.id) return false;
       if (this.mode === 'team') return (p.team & 1) !== (this.me.team & 1);
-      return p.id !== this.me.id;
+      if (this.mode === 'survival') return !!p.bot;
+      return true;
+    },
+
+    maxHpOf(p) {
+      if (this.mode === 'survival' && p && !p.bot) return PLAYER_MAX_HP;
+      return C.MAX_HP;
     },
 
     impactFrames(crit, allowPause) {
@@ -1022,6 +1045,11 @@
     isEnemyOf(owner, other) {
       if (!owner || !other || owner.id === other.id) return false;
       if (this.mode === 'team') return (owner.team & 1) !== (other.team & 1);
+      if (this.mode === 'survival') {
+        const ownerBot = !!owner.bot;
+        const otherBot = !!other.bot;
+        return ownerBot !== otherBot;
+      }
       return true;
     },
 
@@ -1175,10 +1203,26 @@
       const me = this.me;
       if (!me || me.dead) return;
       this.cancelSpearCharge();
+      me.lastAttacker = byId || me.lastAttacker || null;
+      if (this.mode === 'survival') {
+        me.dead = true;
+        me.downed = true;
+        me.hp = 0;
+        me.deadUntil = Infinity;
+        me.reviveT = 0;
+        me.deathPos = { x: me.st.x, y: me.st.y, z: me.st.z };
+        if (this.localRig) this.localRig.root.visible = false;
+        VOX.Audio.play('kill');
+        this.world.spark(me.st.x, me.st.y + 1, me.st.z, 0xff5c5c, 16, 4);
+        VOX.UI.toast('Downed! Teammate can revive you', '#ff5b5b');
+        this.placeAtSpawn();
+        if (this.survival) this.survival.downed[this.myId] = me.deathPos;
+        this.checkSurvivalFail();
+        return;
+      }
       me.dead = true;
       me.hp = 0;
       me.deadUntil = performance.now() + 1500;
-      me.lastAttacker = byId || me.lastAttacker || null;
       if (this.localRig) this.localRig.root.visible = false;
       VOX.Audio.play('kill');
       this.world.spark(me.st.x, me.st.y + 1, me.st.z, 0xff5c5c, 16, 4);
@@ -1321,6 +1365,145 @@
       });
     },
 
+    tickSurvival(dt) {
+      if (this.mode !== 'survival' || this.state !== 'playing' || !this.survival) return;
+      const sv = this.survival;
+      if (sv.complete || sv.failed) return;
+      this.checkSurvivalRevives(dt);
+      if (sv.prepLeft > 0 && !sv.active) {
+        sv.prepLeft = Math.max(0, sv.prepLeft - dt);
+        if (sv.prepLeft === 0) this.startSurvivalWave();
+        return;
+      }
+      if (sv.active) {
+        const alive = this.bots.filter((b) => !b.dead).length;
+        if (alive <= 0) {
+          sv.active = false;
+          if ((sv.wave || 0) >= (sv.maxWaves || SURVIVAL_WAVES)) {
+            this.endSurvival(true);
+          } else {
+            sv.prepLeft = SURVIVAL_PREP;
+            VOX.UI.toast('Wave cleared! Prepare', '#8be02a');
+          }
+        }
+      }
+    },
+
+    startSurvivalWave() {
+      const sv = this.survival;
+      if (!sv) return;
+      sv.wave = (sv.wave || 0) + 1;
+      sv.active = true;
+      sv.prepLeft = 0;
+      this.spawnSurvivalEnemies(sv.wave);
+      VOX.UI.toast('Wave ' + sv.wave + ' / ' + (sv.maxWaves || SURVIVAL_WAVES), '#ff7a45');
+      VOX.Audio.play('cp');
+    },
+
+    survivalWaveCount(wave) {
+      return Math.min(14, 2 + wave + Math.floor(wave / 2));
+    },
+
+    spawnSurvivalEnemies(wave) {
+      const count = this.survivalWaveCount(wave);
+      const arena = this.arena || VOX.Arenas.survival;
+      const spawns = (arena && arena.spawns) || [{ x: 0, y: 0.02, z: -30, yaw: Math.PI }];
+      const enemySpawns = spawns.filter((s, i) => i >= 5);
+      const pick = (i) => enemySpawns.length ? enemySpawns[i % enemySpawns.length] : spawns[i % spawns.length];
+      for (let i = 0; i < count; i++) {
+        const id = 'sw' + wave + '_' + i;
+        const old = this.remotes.get(id);
+        if (old && old.rig) { try { this.scene.remove(old.rig.root); } catch (e) {} }
+        if (old && old.rope) { try { this.scene.remove(old.rope); old.rope.geometry.dispose(); old.rope.material.dispose(); } catch (e) {} }
+        const s = pick(i);
+        const p = {
+          id: id, name: 'Wave Bot ' + (i + 1), bot: true,
+          skin: BOT_SKINS[(wave + i) % BOT_SKINS.length],
+          color: BOT_COLORS[(wave + i) % BOT_COLORS.length],
+          team: 1,
+        };
+        const entry = this.makeRemote(p, this.sanitizeSpawn({ x: s.x, y: s.y, z: s.z, yaw: s.yaw || Math.PI }));
+        entry.bot = true;
+        entry.waveEnemy = true;
+        entry.weapon = ['sword', 'spear', 'bow', 'grapple'][(wave + i) % 4];
+        entry.hp = C.MAX_HP;
+        this.remotes.set(id, entry);
+        this.bots.push(entry);
+      }
+      this.botNav = null;
+    },
+
+    checkSurvivalRevives(dt) {
+      if (this.mode !== 'survival' || !this.me || this.me.dead) return;
+      const me = this.me;
+      const check = (target, id, name) => {
+        if (!target || !target.downed) return;
+        const pos = target.deathPos;
+        if (!pos) return;
+        const d = Math.hypot(me.st.x - pos.x, me.st.z - pos.z);
+        if (d < 2.2 && Math.abs(me.st.y - pos.y) < 2.5) {
+          target.reviveT = (target.reviveT || 0) + dt;
+          if (target.reviveT >= 2.5) {
+            this.reviveSurvivalPlayer(id);
+          } else if (Math.floor(target.reviveT * 10) % 10 === 0) {
+            // quiet progress
+          }
+        } else {
+          target.reviveT = Math.max(0, (target.reviveT || 0) - dt * 2);
+        }
+      };
+      for (const [id, e] of this.remotes.entries()) {
+        if (e.bot || !e.downed) continue;
+        check(e, id, e.name);
+      }
+    },
+
+    reviveSurvivalPlayer(id) {
+      if (id === this.myId) {
+        const me = this.me;
+        if (!me || !me.downed) return;
+        me.downed = false; me.dead = false; me.hp = Math.ceil(PLAYER_MAX_HP * 0.6);
+        me.invuln = 60; me.reviveT = 0; me.deadUntil = 0;
+        if (me.deathPos) { me.st.x = me.deathPos.x; me.st.y = me.deathPos.y + 0.05; me.st.z = me.deathPos.z; me.st.vx = me.st.vy = me.st.vz = 0; }
+        if (this.localRig) this.localRig.root.visible = this.thirdPerson;
+        if (this.survival && this.survival.downed) delete this.survival.downed[id];
+        VOX.UI.toast('Revived!', '#8be02a');
+        VOX.Audio.play('respawn');
+        return;
+      }
+      const e = this.remotes.get(id);
+      if (!e || !e.downed || e.bot) return;
+      e.downed = false; e.dead = false; e.hp = Math.ceil(PLAYER_MAX_HP * 0.6); e.reviveT = 0; e.deadUntil = 0;
+      if (e.deathPos) { e.st.x = e.deathPos.x; e.st.y = e.deathPos.y + 0.05; e.st.z = e.deathPos.z; e.st.vx = e.st.vy = e.st.vz = 0; e.cur.x = e.st.x; e.cur.y = e.st.y; e.cur.z = e.st.z; e.target.x = e.st.x; e.target.y = e.st.y; e.target.z = e.st.z; }
+      if (e.rig) e.rig.root.visible = true;
+      if (this.survival && this.survival.downed) delete this.survival.downed[id];
+      VOX.UI.toast('Revived ' + e.name, '#8be02a');
+      VOX.Audio.play('respawn');
+    },
+
+    checkSurvivalFail() {
+      if (this.mode !== 'survival' || !this.survival || this.state !== 'playing') return;
+      const players = this.matchPlayers.filter((p) => !p.bot);
+      const allDown = players.length > 0 && players.every((p) => {
+        if (p.id === this.myId) return !!this.me && this.me.downed;
+        const e = this.remotes.get(p.id);
+        return e ? !!e.downed : true;
+      });
+      if (allDown) this.endSurvival(false);
+    },
+
+    endSurvival(win) {
+      if (!this.survival || this.state === 'finished') return;
+      this.survival.complete = !!win;
+      this.survival.failed = !win;
+      this.survival.active = false;
+      const title = win ? 'SURVIVAL COMPLETE' : 'SURVIVAL FAILED';
+      this.endPvpMatch({
+        mode: 'survival', winnerId: win ? this.myId : null, scores: this.scoresSnapshot(), title: title,
+        survival: { wave: this.survival.wave, maxWaves: this.survival.maxWaves, win: !!win },
+      });
+    },
+
     hostEndMatch(winnerId, winnerTeam, title) {
       const result = {
         mode: this.mode, winnerId: winnerId, winnerTeam: winnerTeam,
@@ -1356,6 +1539,8 @@
       let best = null, bestScore = 1e9;
       const consider = (e) => {
         if (!e || e === bot || e.id === bot.id || e.dead || e.finished) return;
+        if (this.mode === 'survival' && bot.bot && e.bot) return;
+        if (this.mode === 'survival' && bot.bot && e.downed) return;
         const d = Math.hypot(e.st.x - bot.st.x, e.st.z - bot.st.z);
         const score = d - (e === this.me ? 1.5 : 0);
         if (score < bestScore) { bestScore = score; best = e; }
@@ -1491,8 +1676,7 @@
     },
 
     botCanPlace() {
-      if (!this.allowBuild && this.mode !== 'bridge' && this.mode !== 'creative') return false;
-      if (!this.unlimitedBuild && this.mode !== 'bridge' && (this.placedCount || 0) >= 120) return false;
+      if (!this.allowBuild) return false;
       return true;
     },
 
@@ -1516,6 +1700,30 @@
       this.addBlockObject(b);
       VOX.Audio.play('place');
       this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 5, 2);
+      return true;
+    },
+
+    botTryBreakBlock(bot, target) {
+      if (this.mode !== 'survival' || !bot || !target) return false;
+      if (bot.cd.break > 0) return true;
+      const eye = C.eye(bot.st, false);
+      const dx = target.st.x - eye.x, dy = (target.st.y + 1.0) - eye.y, dz = target.st.z - eye.z;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const dir = { x: dx / len, y: dy / len, z: dz / len };
+      const hit = P.raycastWorld(this.pworld, eye, dir, 4.5, { includeWalls: false });
+      if (!hit || !hit.box || !hit.box.placed || hit.box.isEnclosure || hit.box.t === 'wall') return false;
+      const b = hit.box;
+      if (b.breakMax == null) b.breakMax = 180;
+      b.breakDamage = (b.breakDamage || 0) + 30;
+      bot.cd.break = 0.45;
+      this.world.spark(b.x, b.y - 0.5, b.z, 0xff7a45, 6, 1.8);
+      if (b.breakDamage % 60 === 0) VOX.Audio.play('break');
+      if (b.breakDamage >= b.breakMax) {
+        this.world.spark(b.x, b.y - 0.5, b.z, 0xffd23f, 12, 3);
+        VOX.Audio.play('break');
+        this.removeBlockObject(b);
+        this.botNav = null;
+      }
       return true;
     },
 
@@ -1810,6 +2018,8 @@
           f = true;
           const ahead = this.botAheadFloor(bot, fx, fz, 0.95);
           if (st.ground && ahead !== null && ahead > st.y + 0.35) wantJump = true;
+        } else if (this.mode === 'survival' && this.botTryBreakBlock(bot, target)) {
+          f = true;
         } else if (!bridgeAhead()) {
           if (this.botSafeStep(bot, rx, rz, 0.9)) r = true;
           else if (this.botSafeStep(bot, -rx, -rz, 0.9)) l = true;
@@ -1843,16 +2053,17 @@
 
       if (needPath && !ai.path.length && dist > 3.2) {
         this.botGrapple(bot, target, dist, clear);
-        if (st.ground) {
+        if (!this.botTryBreakBlock(bot, target) && st.ground) {
           this.botPlace(bot, dx, dz, false);
-          ai.forcePath = true;
-          ai.pathT = 0;
         }
+        ai.forcePath = true;
+        ai.pathT = 0;
       }
 
       if (!bot.block) {
         this.botAttack(bot, target, dist, clear);
       }
+      if (this.mode === 'survival' && !clear && dist < 14) this.botTryBreakBlock(bot, target);
 
       if (st.ground && bot.cd.cover <= 0 && dist > 2.2 && dist < 12 &&
           (lowHp || target.weapon === 'bow' || target.swing > 0.55)) {
@@ -1954,12 +2165,19 @@
 
     placeBlock() {
       if (!this.allowBuild || this.useCD > 0 || !this.me || this.me.dead) return;
-      if (!this.unlimitedBuild && this.mode !== 'bridge' && this.placedCount >= 120) return;
+      if (!this.unlimitedBuild && this.mode !== 'bridge' && this.mode !== 'survival' && !this.isPvp() && this.placedCount >= 120) return;
       this.useCD = this.mode === 'creative' ? 2 : 5;
       const eye = C.eye(this.me.st, false);
       const dir = C.dirFrom(this.me.yaw, this.me.pitch);
       const hit = P.raycastWorld(this.pworld, eye, dir, P.CFG.reach);
       if (!hit) return;
+      if (this.mode === 'survival' && hit.box && hit.box.placed && hit.box.breakDamage > 0) {
+        hit.box.breakDamage = 0;
+        VOX.Audio.play('place');
+        this.world.spark(hit.box.x, hit.box.y - 0.5, hit.box.z, 0x8be02a, 8, 2.2);
+        VOX.UI.toast('Patched block', '#8be02a');
+        return;
+      }
       const players = [];
       if (this.me) players.push(this.me.st);
       this.remotes.forEach((e) => { if (!e.dead) players.push(e.st); });
@@ -1989,6 +2207,10 @@
 
     addBlockObject(b) {
       b.placed = true;
+      if (this.mode === 'survival' && b.t !== 'wall' && !b.isEnclosure) {
+        b.breakMax = b.breakMax || 180;
+        b.breakDamage = b.breakDamage || 0;
+      }
       this.blocks.push(b);
       this.pworld.push(b);
       this.world.addBox(b);
@@ -2395,10 +2617,20 @@
       this.lastStateSent = 0;
       this.level = null;
       this.arena = null;
+      this.potions = POTION_MAX;
+      this.potionCD = 0;
+      this.survival = null;
 
       const mode = config.mode;
-      this.multiplayer = (mode === 'race' || mode === 'duel' || mode === 'team' || mode === 'ffa' || mode === 'creative') && this.net.isConnected();
+      this.multiplayer = (mode === 'race' || mode === 'duel' || mode === 'team' || mode === 'ffa' || mode === 'creative' || mode === 'survival') && this.net.isConnected();
       let blocks;
+      if (mode === 'survival') {
+        this.survival = Object.assign({
+          wave: 0, maxWaves: SURVIVAL_WAVES, prep: SURVIVAL_PREP, prepLeft: SURVIVAL_PREP,
+          active: false, complete: false, failed: false, downed: {},
+        }, config.survival || {});
+        this.survival.downed = this.survival.downed || {};
+      }
 
       if (mode === 'solo' || mode === 'race') {
         const level = LG.generate(config.seed >>> 0, {
@@ -2427,7 +2659,7 @@
         this.cpTotal = 0;
         this.voidY = arena.voidY;
         this.allowBuild = mode === 'bridge' || this.isPvp();
-        this.unlimitedBuild = mode === 'creative';
+        this.unlimitedBuild = mode === 'creative' || mode === 'survival' || this.isPvp();
       }
 
       if (this.arena && this.arena.noEnclose) {
@@ -2450,8 +2682,8 @@
         id: this.myId, name: meInfo.name, skin: meInfo.skin, color: meInfo.color,
         team: meInfo.team & 1,
         st: P.createState(0, 2, 0), yaw: 0, pitch: 0,
-        hp: C.MAX_HP, invuln: 0, lastHit: 0, hitFlash: 0,
-        dead: false, deadUntil: 0, lastAttacker: null,
+        hp: this.mode === 'survival' ? PLAYER_MAX_HP : C.MAX_HP, invuln: 0, lastHit: 0, hitFlash: 0,
+        dead: false, deadUntil: 0, downed: false, reviveT: 0, lastAttacker: null,
         cp: 0, falls: 0, finished: false, finishTime: 0,
         block: false, swing: 0, weapon: 'sword',
       };
@@ -2515,17 +2747,20 @@
       rig.root.position.set(spawn.x, spawn.y, spawn.z);
       this.scene.add(rig.root);
       const st = P.createState(spawn.x, spawn.y, spawn.z);
+      const isBot = !!p.bot;
       return {
         id: p.id, name: p.name, skin: p.skin, color: color, team: p.team & 1,
-        st: st, rig: rig, hp: C.MAX_HP, invuln: 0, lastHit: 0, hitFlash: 0,
-        dead: false, deadUntil: 0, lastAttacker: null,
+        st: st, rig: rig, hp: (this.mode === 'survival' && !isBot) ? PLAYER_MAX_HP : C.MAX_HP,
+        invuln: 0, lastHit: 0, hitFlash: 0,
+        dead: false, deadUntil: 0, downed: false, reviveT: 0, lastAttacker: null,
         yaw: spawn.yaw || 0, targetYaw: spawn.yaw || 0, pitch: 0, swing: 0, block: false, weapon: 'sword',
         cur: { x: spawn.x, y: spawn.y, z: spawn.z },
         target: { x: spawn.x, y: spawn.y, z: spawn.z },
         vx: 0, vz: 0, ground: true, sprint: false,
         cp: 0, finished: false, finishTime: 0, _labelAt: 0,
-        ai: null, hookPull: null, hookTargetId: null, hookTtl: 0,
-        cd: { sword: 0, spear: 0, bow: 0, hook: 0, grapple: 0, build: 0, block: 0, cover: 0 },
+        bot: isBot, ai: null, hookPull: null, hookTargetId: null, hookTtl: 0,
+        breakTarget: null, breakT: 0,
+        cd: { sword: 0, spear: 0, bow: 0, hook: 0, grapple: 0, build: 0, block: 0, cover: 0, break: 0 },
       };
     },
 
@@ -2563,6 +2798,10 @@
 
     manualRespawn() {
       if (!this.me) return;
+      if (this.isSurvival()) {
+        VOX.UI.toast('Survival: survive the wave', '#ffd23f');
+        return;
+      }
       if (this.isPvp()) {
         if (!this.me.dead) this.pvpDeath('manual', null);
       } else {
@@ -2570,6 +2809,32 @@
         this.placeAtSpawn();
         VOX.Audio.play('respawn');
         VOX.UI.toast('Respawned', '#8be02a');
+      }
+    },
+
+    usePotion() {
+      const me = this.me;
+      if (!me || this.state !== 'playing' || me.dead || me.finished) return;
+      if (!this.isPvp()) return;
+      if ((this.potions || 0) <= 0) { VOX.UI.toast('No potions', '#ff5b5b'); return; }
+      const maxHp = this.maxHpOf(me);
+      if (me.hp >= maxHp) { VOX.UI.toast('HP full', '#8be02a'); return; }
+      this.potions--;
+      me.hp = Math.min(maxHp, me.hp + POTION_HEAL);
+      VOX.UI.toast('Healed +' + POTION_HEAL, '#8be02a', this.potions + '/' + POTION_MAX);
+      VOX.Audio.play('cp');
+      this.world.spark(me.st.x, me.st.y + 1, me.st.z, 0x8be02a, 10, 2.5);
+      if (this.potions < POTION_MAX && this.potionCD <= 0) this.potionCD = POTION_REFILL;
+    },
+
+    tickPotions(dt) {
+      if (!this.isPvp()) return;
+      if (this.potions >= POTION_MAX) { this.potionCD = 0; return; }
+      this.potionCD -= dt;
+      if (this.potionCD <= 0) {
+        this.potions = Math.min(POTION_MAX, (this.potions || 0) + 1);
+        if (this.potions < POTION_MAX) this.potionCD = POTION_REFILL;
+        else this.potionCD = 0;
       }
     },
 
@@ -2657,6 +2922,30 @@
         mode: 'ffa', seed: this.lastFfa.seed, arena: this.lastFfa.arena || 'ffa',
         ffaTime: this.lastFfa.ffaTime || 300,
         players: players,
+      });
+    },
+
+    startSurvival() {
+      this.leaveNet();
+      this.myId = 'local';
+      this.netMode = 'offline';
+      const seed = LG.randomSeed();
+      this.lastSurvival = { seed: seed };
+      this.setupMatch({
+        mode: 'survival', seed: seed, arena: 'survival',
+        players: [this.selfPlayer('local')],
+      });
+    },
+
+    restartSurvival() {
+      this.leaveNet();
+      this.myId = 'local';
+      this.netMode = 'offline';
+      const seed = (this.lastSurvival && this.lastSurvival.seed) || LG.randomSeed();
+      this.lastSurvival = { seed: seed };
+      this.setupMatch({
+        mode: 'survival', seed: seed, arena: 'survival',
+        players: [this.selfPlayer('local')],
       });
     },
 
@@ -2783,7 +3072,8 @@
       if (!this.room) return;
       const ps = this.room.players;
       if (this.room.mode !== 'team') {
-        ps.forEach((p, i) => { p.team = i % 2; });
+        const team = this.room.mode === 'survival' ? 0 : null;
+        ps.forEach((p, i) => { p.team = team === null ? (i % 2) : team; });
         return;
       }
       ps.forEach((p) => { if (p.team !== 0 && p.team !== 1) p.team = -1; });
@@ -3003,6 +3293,7 @@
       const mode = this.room.mode;
       const n = this.room.players.length;
       if (mode === 'race' && n < 1) return;
+      if (mode === 'survival' && (n < 1 || n > 5)) return;
       if (mode === 'duel' && n !== 2) return;
       if (mode === 'team' && n !== 4) return;
       if (mode === 'ffa' && n < 2) return;
@@ -3016,6 +3307,7 @@
       const seed = this.room.seed >>> 0;
       const picked = this.room.arena && VOX.Arenas[this.room.arena] ? this.room.arena : '';
       const arena = mode === 'ffa' ? (picked || 'ffa')
+        : mode === 'survival' ? 'survival'
         : (mode === 'duel' || mode === 'team') ? (picked || PVP_ARENAS[seed % PVP_ARENAS.length]) : null;
       const config = {
         mode: mode, seed: seed, difficulty: this.room.difficulty, theme: this.room.theme,
@@ -3036,6 +3328,7 @@
       const seed = this.room.seed >>> 0;
       const picked = this.room.arena && VOX.Arenas[this.room.arena] ? this.room.arena : '';
       const arena = mode === 'ffa' ? (picked || 'ffa')
+        : mode === 'survival' ? 'survival'
         : (mode === 'duel' || mode === 'team') ? (picked || PVP_ARENAS[seed % PVP_ARENAS.length]) : null;
       const config = {
         mode: mode, seed: seed, difficulty: this.room.difficulty, theme: this.room.theme,
@@ -3052,6 +3345,8 @@
     rematchOffline() {
       if (this.mode === 'solo') return this.retrySolo();
       if (this.mode === 'bot') return this.restartBot();
+      if (this.mode === 'survival') return this.restartSurvival();
+      if (this.mode === 'ffa') return this.restartFfa();
       this.startBridge();
     },
 
@@ -3083,6 +3378,12 @@
       VOX.UI.toast('GO!', '#8be02a');
       VOX.Audio.play('go');
       if (this.mode === 'solo') { this.stats.runs++; this.saveProfile(); }
+      if (this.mode === 'survival' && this.survival) {
+        this.survival.prepLeft = SURVIVAL_PREP;
+        this.survival.active = false;
+        this.survival.wave = 0;
+        VOX.UI.toast('Prep time: build your fort!', '#35e0e8');
+      }
       this.buildHud(performance.now());
       VOX.UI.updateHUD(this);
     },
@@ -3236,6 +3537,14 @@
       const e = this.remotes.get(id);
       if (!e) return;
       if (msg.dead !== undefined) e.dead = !!msg.dead;
+      if (msg.downed !== undefined) {
+        e.downed = !!msg.downed;
+        if (this.mode === 'survival' && this.survival) {
+          if (e.downed) this.survival.downed[id] = e.deathPos || { x: e.st.x, y: e.st.y, z: e.st.z };
+          else delete this.survival.downed[id];
+        }
+        if (this.mode === 'survival') this.checkSurvivalFail();
+      }
       if (msg.hp !== undefined) e.hp = msg.hp;
       if (msg.cp !== undefined) e.cp = msg.cp;
       if (msg.finished !== undefined) e.finished = !!msg.finished;
@@ -3264,7 +3573,7 @@
         type: 'state', sid: this.myId,
         x: st.x, y: st.y, z: st.z, vx: st.vx, vz: st.vz,
         yaw: me.yaw, pitch: me.pitch, sprint: !!st.sprint, ground: !!st.ground,
-        dead: !!me.dead, hp: Math.max(0, me.hp), cp: me.cp,
+        dead: !!me.dead, downed: !!me.downed, hp: Math.max(0, me.hp), cp: me.cp,
         finished: !!me.finished, finishTime: me.finishTime,
         swing: this.swing, block: !!me.block,
         weapon: me.weapon, slide: st.slideT > 0,
@@ -3549,24 +3858,37 @@
       };
       if (pvp) {
         h.hp = me.hp;
-        h.maxHp = C.MAX_HP;
+        h.maxHp = this.maxHpOf(me);
+        h.potions = this.potions;
+        h.potionMax = POTION_MAX;
+        h.potionCD = Math.max(0, this.potionCD || 0);
         const mine = this.scores[this.myId] || { kills: 0, deaths: 0 };
         if (this.mode === 'ffa') {
           let best = 0;
           this.matchPlayers.forEach((p) => { best = Math.max(best, (this.scores[p.id] || {}).kills || 0); });
-          h.scoreText = 'KOs ' + mine.kills + ' | leader ' + best;
+          h.scoreText = 'KOs ' + mine.kills + ' | leader ' + best + ' | Potions ' + h.potions + '/' + h.potionMax;
         } else if (this.mode === 'team') {
-          h.scoreText = 'CYAN ' + this.teamKills(0) + ' — ' + this.teamKills(1) + ' RED · you ' + mine.kills + ' KO';
+          h.scoreText = 'CYAN ' + this.teamKills(0) + ' — ' + this.teamKills(1) + ' RED · you ' + mine.kills + ' KO · Potions ' + h.potions + '/' + h.potionMax;
         } else if (this.mode === 'bot') {
           const b = this.scores.bot || { kills: 0 };
-          h.scoreText = 'KOs ' + mine.kills + ' / 5 · Bot ' + (b.kills || 0) + ' / 5';
+          h.scoreText = 'KOs ' + mine.kills + ' / 5 · Bot ' + (b.kills || 0) + ' / 5 · Potions ' + h.potions + '/' + h.potionMax;
         } else if (this.mode === 'creative') {
           h.scoreText = 'Creative · ' + this.creativeBlocks().length + ' blocks';
           h.time = 'CREATIVE';
+        } else if (this.mode === 'survival') {
+          const sv = this.survival || {};
+          const alive = this.bots.filter((b) => !b.dead).length;
+          if (sv.prepLeft > 0 && !sv.active) {
+            h.time = clock(Math.ceil(sv.prepLeft));
+            h.scoreText = 'Prep · Wave ' + ((sv.wave || 0) + 1) + '/' + (sv.maxWaves || SURVIVAL_WAVES) + ' · Potions ' + h.potions + '/' + h.potionMax;
+          } else {
+            h.time = 'W' + (sv.wave || 0) + '/' + (sv.maxWaves || SURVIVAL_WAVES);
+            h.scoreText = 'Enemies ' + alive + ' · Potions ' + h.potions + '/' + h.potionMax;
+          }
         } else {
           let opp = null;
           this.matchPlayers.forEach((p) => { if (p.id !== this.myId) opp = this.scores[p.id]; });
-          h.scoreText = 'KOs ' + mine.kills + ' / 5' + (opp ? ' · rival ' + opp.kills + ' / 5' : '');
+          h.scoreText = 'KOs ' + mine.kills + ' / 5' + (opp ? ' · rival ' + opp.kills + ' / 5' : '') + ' · Potions ' + h.potions + '/' + h.potionMax;
         }
       }
       if (pvp && this.scoresVisible) {
@@ -3601,9 +3923,11 @@
         h.hotbar = slots.map((s, i) => ({ label: s.label, color: s.color, selected: i === this.selected }));
         if (this.mode === 'creative') {
           h.hint = '<kbd>1-4</kbd> weapons | <kbd>5-9</kbd> + wheel: blocks | <kbd>LMB</kbd> break | <kbd>RMB</kbd> place | <kbd>M</kbd> save map | <kbd>Space</kbd>x2 jump';
+        } else if (this.mode === 'survival') {
+          h.hint = '<kbd>1-4</kbd> weapons | <kbd>5-9</kbd> + wheel: blocks | <kbd>Q</kbd> heal | <kbd>LMB</kbd> attack / break placed blocks | <kbd>RMB</kbd> guard / place block | <kbd>C</kbd> slide | <kbd>E</kbd> grapple | revive by standing on teammate';
         } else if (pvp) {
-          h.hint = '<kbd>1-4</kbd> weapons' + (this.allowBuild ? ' | <kbd>5</kbd> blocks' : '') +
-            ' | <kbd>LMB</kbd> attack / break placed blocks | <kbd>RMB</kbd> spear charge / guard / place block | <kbd>Tab</kbd> scores | <kbd>C</kbd> slide | <kbd>Space</kbd>x2 jump';
+          h.hint = '<kbd>1-4</kbd> weapons' + (this.allowBuild ? ' | <kbd>5-9</kbd> + wheel: blocks' : '') +
+            ' | <kbd>Q</kbd> heal | <kbd>LMB</kbd> attack / break placed blocks | <kbd>RMB</kbd> spear charge / guard / place block | <kbd>Tab</kbd> scores | <kbd>C</kbd> slide | <kbd>Space</kbd>x2 jump';
         } else if (this.mode === 'race') {
           h.hint = '<kbd>1-4</kbd> weapons | <kbd>LMB</kbd> bump rivals | <kbd>RMB</kbd> spear charge | <kbd>C</kbd> slide | <kbd>E</kbd> grapple';
         } else {
@@ -3622,6 +3946,7 @@
 
     showSoloResults(t, isBest) {
       const self = this;
+      const cpDone = this.me ? Math.min(this.me.cp, this.cpTotal) : 0;
       VOX.UI.showResults({
         title: 'COURSE COMPLETE',
         subtitle: this.levelName + ' · seed ' + (this.level ? this.level.seed : ''),
@@ -3630,7 +3955,7 @@
           { value: fmtTime(t), label: 'this run' },
           { value: fmtTime(this.stats.bestTime || t), label: 'personal best' },
           { value: String(this.me ? this.me.falls : 0), label: 'falls' },
-          { value: String(this.cpTotal), label: 'checkpoints' },
+          { value: cpDone + ' / ' + this.cpTotal, label: 'checkpoints' },
         ],
         actions: [
           { label: 'Run Same Seed', fn: () => this.retrySolo(), pri: true },
@@ -3702,6 +4027,9 @@
       if (this.mode === 'bot') {
         actions.push({ label: 'Rematch Bot', fn: () => this.restartBot(), pri: true });
         actions.push({ label: 'Menu', fn: () => this.leaveRoom() });
+      } else if (this.mode === 'survival' && !this.multiplayer) {
+        actions.push({ label: 'Retry Survival', fn: () => this.restartSurvival(), pri: true });
+        actions.push({ label: 'Menu', fn: () => this.leaveRoom() });
       } else if (this.mode === 'ffa' && !this.multiplayer) {
         actions.push({ label: 'Rematch FFA', fn: () => this.restartFfa(), pri: true });
         actions.push({ label: 'Menu', fn: () => this.leaveRoom() });
@@ -3714,20 +4042,27 @@
       } else {
         actions.push({ label: 'Menu', fn: () => this.leaveRoom(), pri: true });
       }
+      const sv = result.survival || this.survival || {};
       VOX.UI.showResults({
         title: title,
-        subtitle: (this.levelName || '') + (this.mode === 'ffa'
+        subtitle: this.mode === 'survival'
+          ? 'Wave ' + (sv.wave || 0) + ' / ' + (sv.maxWaves || SURVIVAL_WAVES)
+          : (this.levelName || '') + (this.mode === 'ffa'
           ? ' · most KOs in ' + Math.round((this.ffaTime || 300) / 60) + ' min'
           : ' · first to ' + (this.mode === 'team' ? '15 team KOs' : '5 KOs')),
         rows: rows,
-        stats: this.mode === 'ffa' ? [
+        stats: this.mode === 'survival' ? [
+          { value: String(sv.wave || 0) + '/' + String(sv.maxWaves || SURVIVAL_WAVES), label: 'waves' },
+          { value: String(mine.kills), label: 'your knockouts' },
+          { value: String(this.bots.filter((b) => b.dead).length), label: 'bots defeated' },
+        ] : this.mode === 'ffa' ? [
           { value: String(mine.kills), label: 'your knockouts' },
           { value: String(mine.deaths), label: 'your deaths' },
           { value: Math.round((this.ffaTime || 300) / 60) + ' min', label: 'match timer' },
         ] : [
           { value: String(mine.kills), label: 'your knockouts' },
           { value: String(mine.deaths), label: 'your deaths' },
-          { value: String(this.teamKills ? this.teamKills(0) + '–' + this.teamKills(1) : '—'), label: 'cyan–red' },
+          { value: String(this.teamKills ? this.teamKills(0) + '-' + this.teamKills(1) : '-'), label: 'cyan-red' },
         ],
         actions: actions,
       });

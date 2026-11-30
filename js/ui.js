@@ -102,6 +102,7 @@
       '</select></label></div>' +
       '<div class="actions"><button class="pri" data-act="solo">Parkour Run <span class="k">timed</span></button>' +
       '<button data-act="ffa">Free For All <span class="k">10 bots</span></button>' +
+      '<button data-act="survival">Survival Waves <span class="k">co-op</span></button>' +
       '<button data-act="bot">Combat Duel vs Bot <span class="k">AI</span></button>' +
       '<button data-act="bridge">Bridge Practice <span class="k">sandbox</span></button></div></div>' +
       '<div class="panel"><h2>Creative</h2><p class="sub">Endless field, unlimited block types, PvP enabled. Builds save locally and replay as custom maps.</p>' +
@@ -110,7 +111,7 @@
       '<div class="foot"><button class="ghost" data-act="settings">Settings</button><button class="ghost" data-act="controls">Controls</button><button class="ghost" data-act="stats">Stats</button></div>' +
       '</div>' +
       '<div class="stack">' + UI.profileBlock() +
-      '<div class="panel"><h2>How it works</h2><p class="sub" style="margin:0">Race through a newly generated course, or fight for knockbacks. Everything is procedural: 32px textures, normal maps, eleven themes, moving platforms, ice, slime, speed pads, checkpoints and hazards. In PvP and Creative, break with <b>LMB</b>, place with <b>RMB</b>, pick blocks with <b>5-9</b> or the wheel, and save Creative builds with <b>M</b>.</p></div>' +
+      '<div class="panel"><h2>How it works</h2><p class="sub" style="margin:0">Race through a newly generated course, fight for knockbacks, or survive 10 bot waves. Everything is procedural: 32px textures, normal maps, themes, moving platforms, ice, slime, speed pads, checkpoints and hazards. In PvP, Creative, and Survival, break with <b>LMB</b>, place with <b>RMB</b>, pick blocks with <b>5-9</b> or the wheel, heal with <b>Q</b>, and save Creative builds with <b>M</b>.</p></div>' +
       '</div></div></div>';
 
     UI.bindProfileBlock(UI.showMenu);
@@ -125,6 +126,7 @@
         else if (a === 'join') UI.showJoin();
         else if (a === 'solo') app.startSolo();
         else if (a === 'ffa') app.startFfaBots();
+        else if (a === 'survival') app.startSurvival();
         else if (a === 'bot') app.startBot();
         else if (a === 'bridge') app.startBridge();
         else if (a === 'creative') app.startCreative();
@@ -186,7 +188,9 @@
     $('overlay').style.display = 'flex';
     const isHost = room.hostId === app.myId;
     const slots = [];
-    for (let i = 0; i < 4; i++) {
+    const maxP = room.mode === 'survival' ? 5 : 10;
+    const slotCount = Math.max(4, Math.min(maxP, room.players.length + 1));
+    for (let i = 0; i < slotCount; i++) {
       const p = room.players[i];
       if (!p) {
         slots.push('<div class="slot empty">Open slot</div>');
@@ -203,6 +207,7 @@
       { id: 'duel', name: 'Weapon Duel', sub: '1v1 · first to 5 knockouts' },
       { id: 'team', name: 'Team Battle', sub: '2v2 · shared score' },
       { id: 'ffa', name: 'Free For All', sub: '2-10 players · most KOs when time runs out' },
+      { id: 'survival', name: 'Survival', sub: '1-5 players · 10 bot waves, build & revive' },
     ];
     const modeHtml = modes.map((m) => '<div class="mode ' + (room.mode === m.id ? 'sel' : '') + '" data-mode="' + m.id + '"><b>' + m.name + '</b><small>' + m.sub + '</small></div>').join('');
     const arenaOptions = '<option value="">Random</option>' + Object.keys(VOX.Arenas)
@@ -212,6 +217,7 @@
 
     const canStart =
       room.mode === 'race' ? room.players.length >= 1 :
+      room.mode === 'survival' ? room.players.length >= 1 && room.players.length <= 5 :
       room.mode === 'duel' ? room.players.length === 2 :
       room.mode === 'team' ? room.players.length === 4 :
       room.players.length >= 2;
@@ -224,6 +230,7 @@
     const startOk = isHost && canStart && teamsOk && allReady;
     const needText = room.mode === 'duel' ? '2 players'
       : room.mode === 'team' ? '4 players (2 vs 2)'
+      : room.mode === 'survival' ? '1-5 players'
       : room.mode === 'ffa' ? '2 or more players' : 'players';
     const msgHtml = startOk ? '' : '<div class="notice warn">' + (
       !teamsOk ? 'Teams must be 2 vs 2. Tap Cyan or Red to switch.' :
@@ -241,7 +248,7 @@
     $('overlay').innerHTML =
       '<div class="shell"><div class="brand" style="margin-bottom:14px"><div class="logo"></div><div><h1 style="font-size:28px">ROOM ' + esc(room.code) + '</h1><p>' + (isHost ? 'You are the host' : 'Waiting for the host') + ' · ' + esc(app.netMode || 'p2p') + (app.ping ? ' · ' + app.ping + ' ms' : '') + '</p></div></div>' +
       '<div class="grid"><div class="stack">' +
-      '<div class="panel"><h2>Invite</h2><div class="codebox"><div class="code" id="roomCode">' + esc(room.code) + '</div><button class="small" id="copyCode">Copy code</button></div><div class="row" style="margin-top:8px"><button class="small" id="copyInvite">Copy invite link</button></div><div class="notice">Share the invite link or code. Friends open the invite link to auto-join, or paste the code into <b>Join Room</b>. Max 10 players.</div></div>' +
+      '<div class="panel"><h2>Invite</h2><div class="codebox"><div class="code" id="roomCode">' + esc(room.code) + '</div><button class="small" id="copyCode">Copy code</button></div><div class="row" style="margin-top:8px"><button class="small" id="copyInvite">Copy invite link</button></div><div class="notice">Share the invite link or code. Friends open the invite link to auto-join, or paste the code into <b>Join Room</b>. Max ' + maxP + ' players.</div></div>' +
       '<div class="panel"><h2>Players</h2><p class="sub">' + playersHint + '</p><div class="slots">' + slots.join('') + '</div></div>' +
       '</div><div class="stack">' +
       '<div class="panel"><h2>Mode</h2><p class="sub">' + (isHost ? 'Choose the match type.' : 'Host chooses the mode.') + '</p>' +
@@ -254,7 +261,8 @@
       (room.mode === 'ffa' ? '<label class="field"><span>FFA Timer</span><select id="lobbyFfaTime" ' + (isHost ? '' : 'disabled') + '>' +
         '<option value="300" ' + ((room.ffaTime || 300) === 300 ? 'selected' : '') + '>5 minutes</option>' +
         '<option value="600" ' + (room.ffaTime === 600 ? 'selected' : '') + '>10 minutes</option>' +
-        '</select></label>' : '') + '</div>' +
+        '</select></label>' : '') +
+      (room.mode === 'survival' ? '<div class="notice" style="margin-top:8px">Survive 10 bot waves. Build during prep, heal with Q, revive teammates by standing on their downed spot.</div>' : '') + '</div>' +
       '<div class="row" style="margin-top:10px;align-items:center"><div class="pill cy" style="flex:1;justify-content:center">Seed ' + room.seed + '</div>' +
       (isHost ? '<button class="small" id="reroll">Reroll</button>' : '') + '</div>' +
       '<div id="lobbyMsg" style="margin-top:10px">' + msgHtml + '</div>' +
@@ -341,7 +349,7 @@
     $('overlay').innerHTML =
       '<div class="shell" style="max-width:720px"><div class="brand" style="margin-bottom:14px"><div class="logo"></div><div><h1 style="font-size:26px">CONTROLS</h1><p>Identical movement engine across every mode</p></div></div>' +
       '<div class="panel"><div class="scroll"><table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.9">' +
-      [['W A S D', 'Move'], ['Mouse', 'Look'], ['Space', 'Jump / double jump'], ['C', 'Slide'], ['E', 'Quick grapple (hold to keep pulling)'], ['1 / 2 / 3 / 4', 'Sword / spear / hook / bow'], ['5-9', 'Blocks (PvP / Creative)'], ['Scroll', 'Change weapon / block'], ['I', 'Inspect player'], ['Tab', 'Scoreboard (hold, PvP)'], ['Shift', 'Sneak (edge guard)'], ['Ctrl / double-tap W', 'Sprint'], ['V', 'First / third person'], ['R', 'Respawn / restart'], ['M', 'Save Creative map'], ['Esc', 'Pause'], ['Left click', 'Attack / fire bow / break placed block'], ['Right click', 'Spear charge & dash / weapon block / place block']].map((r) => '<tr><td style="width:44%"><kbd>' + r[0] + '</kbd></td><td>' + r[1] + '</td></tr>').join('') +
+      [['W A S D', 'Move'], ['Mouse', 'Look'], ['Space', 'Jump / double jump'], ['C', 'Slide'], ['E', 'Quick grapple (hold to keep pulling)'], ['Q', 'Heal (PvP/Survival, 5 potions, 10 HP, 5s refill)'], ['1 / 2 / 3 / 4', 'Sword / spear / hook / bow'], ['5-9', 'Blocks (PvP / Creative / Survival)'], ['Scroll', 'Change weapon / block'], ['I', 'Inspect player'], ['Tab', 'Scoreboard (hold, PvP)'], ['Shift', 'Sneak (edge guard)'], ['Ctrl / double-tap W', 'Sprint'], ['V', 'First / third person'], ['R', 'Respawn / restart'], ['M', 'Save Creative map'], ['Esc', 'Pause'], ['Left click', 'Attack / fire bow / break placed block'], ['Right click', 'Spear charge & dash / weapon block / place block']].map((r) => '<tr><td style="width:44%"><kbd>' + r[0] + '</kbd></td><td>' + r[1] + '</td></tr>').join('') +
       '</table><p class="sub" style="margin-top:12px">Sprint jumps carry the most distance. In PvP, hit while falling for a crit, and reset your sprint with a W-tap to keep strong knockback. Spear lunges at targets in front; the hook pulls rivals toward you. In races, hits only bump rivals. Sneak blocks you from walking off ledges.</p></div>' +
       '<div class="foot"><span class="spacer"></span><button class="ghost" id="ctrlBack">Back</button></div></div></div>';
     $('ctrlBack').onclick = back;
