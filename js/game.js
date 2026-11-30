@@ -38,9 +38,8 @@
   const MAX_PLAYERS = 10;
   const SURVIVAL_MAX_PLAYERS = 5;
   const SURVIVAL_WAVES = 10;
-  const SURVIVAL_PREP = 60;
-  const PLAYER_MAX_HP = 32;
-  const SURVIVAL_BOT_HP = 19;
+  const SURVIVAL_PREP = 30;
+  const PLAYER_MAX_HP = 24;
   const POTION_MAX = 5;
   const POTION_HEAL = 10;
   const POTION_REFILL = 5;
@@ -82,7 +81,7 @@
   const App = {
     state: 'loading',
     profile: load('voxarena.profile', { name: 'Player' + ((Math.random() * 90 + 10) | 0), skin: 'steve', color: '#35e0e8' }),
-    solo: load('voxarena.solo', { difficulty: 'standard', theme: '', arena: '', ffaBots: OFFLINE_BOTS, ffaTime: 300, map: '', survivalArena: 'survival' }),
+    solo: load('voxarena.solo', { difficulty: 'standard', theme: '', arena: '', ffaBots: OFFLINE_BOTS, ffaTime: 300, map: '' }),
     maps: load('voxarena.maps', []),
     settings: load('voxarena.settings', { sens: 1, fov: 75, vol: 0.6, quality: 'high', xh: true, fovk: true, tp: false, invert: false, bob: true }),
     stats: load('voxarena.stats', { runs: 0, finishes: 0, bestTime: 0, kills: 0, deaths: 0, bestKills: 0 }),
@@ -959,9 +958,6 @@
       const applied = C.applyDamage(me, dmg);
       if (applied <= 0) return;
       me.lastAttacker = msg.by || null;
-      me.lastHitAt = performance.now();
-      me.lastSeenPos = { x: me.st.x, y: me.st.y, z: me.st.z };
-      me.lastSeenAt = performance.now();
       const kb = msg.kb || w.kb || 0.135;
       me.st.vx -= Math.sin(msg.yaw || 0) * kb;
       me.st.vz -= Math.cos(msg.yaw || 0) * kb;
@@ -1430,8 +1426,7 @@
         entry.bot = true;
         entry.waveEnemy = true;
         entry.weapon = ['sword', 'spear', 'bow', 'grapple'][(wave + i) % 4];
-        entry.maxHp = SURVIVAL_BOT_HP;
-        entry.hp = SURVIVAL_BOT_HP;
+        entry.hp = C.MAX_HP;
         this.remotes.set(id, entry);
         this.bots.push(entry);
       }
@@ -1441,22 +1436,25 @@
     checkSurvivalRevives(dt) {
       if (this.mode !== 'survival' || !this.me || this.me.dead) return;
       const me = this.me;
-      const check = (target, id) => {
+      const check = (target, id, name) => {
         if (!target || !target.downed) return;
         const pos = target.deathPos;
         if (!pos) return;
         const d = Math.hypot(me.st.x - pos.x, me.st.z - pos.z);
         if (d < 2.2 && Math.abs(me.st.y - pos.y) < 2.5) {
           target.reviveT = (target.reviveT || 0) + dt;
-          if (target.reviveT >= 2.5) this.reviveSurvivalPlayer(id);
+          if (target.reviveT >= 2.5) {
+            this.reviveSurvivalPlayer(id);
+          } else if (Math.floor(target.reviveT * 10) % 10 === 0) {
+            // quiet progress
+          }
         } else {
           target.reviveT = Math.max(0, (target.reviveT || 0) - dt * 2);
         }
       };
-      if (me.downed) check(me, this.myId);
       for (const [id, e] of this.remotes.entries()) {
         if (e.bot || !e.downed) continue;
-        check(e, id);
+        check(e, id, e.name);
       }
     },
 
@@ -1544,10 +1542,7 @@
         if (this.mode === 'survival' && bot.bot && e.bot) return;
         if (this.mode === 'survival' && bot.bot && e.downed) return;
         const d = Math.hypot(e.st.x - bot.st.x, e.st.z - bot.st.z);
-        const seen = e.lastSeenPos;
-        const known = seen ? Math.hypot(seen.x - bot.st.x, seen.z - bot.st.z) : d;
-        const hunt = seen ? Math.max(0, (performance.now() - (e.lastSeenAt || 0)) / 1000) * 0.2 : 0;
-        const score = this.mode === 'survival' ? (known + hunt - (e === this.me ? 1.2 : 0)) : (d - (e === this.me ? 1.5 : 0));
+        const score = d - (e === this.me ? 1.5 : 0);
         if (score < bestScore) { bestScore = score; best = e; }
       };
       if (this.me && !this.me.dead && !this.me.finished) consider(this.me);
@@ -1708,50 +1703,6 @@
       return true;
     },
 
-    botPlaceSupport(bot, tx, tz) {
-      if (!this.botCanPlace() || bot.cd.build > 0) return false;
-      const st = bot.st;
-      const cx = Math.floor(tx), cz = Math.floor(tz);
-      let floor = this.botCellFloor(cx, cz, st.y);
-      if (floor === null) floor = Math.floor(st.y);
-      for (let i = 0; i < 6; i++) {
-        const top = Math.floor(floor) + 1 + i;
-        const cell = [cx, top - 1, cz];
-        const players = [];
-        if (this.me && !this.me.dead) players.push(this.me.st);
-        for (let j = 0; j < this.bots.length; j++) if (!this.bots[j].dead) players.push(this.bots[j].st);
-        if (!P.canPlaceBlock(this.pworld, cell, players)) continue;
-        const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
-        this.addBlockObject(b);
-        bot.cd.build = 0.35;
-        VOX.Audio.play('place');
-        this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 4, 2);
-        return true;
-      }
-      return false;
-    },
-
-    botTowerUp(bot, target) {
-      if (this.mode !== 'survival' || !bot || !target || !bot.st.ground) return false;
-      if (target.st.y <= bot.st.y + 1.2) return false;
-      if (bot.cd.build > 0) return false;
-      const st = bot.st;
-      const cell = [Math.floor(st.x), Math.floor(st.y), Math.floor(st.z)];
-      const players = [];
-      if (this.me && !this.me.dead) players.push(this.me.st);
-      for (let i = 0; i < this.bots.length; i++) if (!this.bots[i].dead) players.push(this.bots[i].st);
-      if (!P.canPlaceBlock(this.pworld, cell, players)) return false;
-      const b = { x: cell[0] + 0.5, y: cell[1] + 1, z: cell[2] + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
-      this.addBlockObject(b);
-      st.y += 1.01;
-      st.vy = 0.22;
-      st.ground = false;
-      bot.cd.build = 0.28;
-      VOX.Audio.play('place');
-      this.world.spark(b.x, b.y - 0.5, b.z, 0x8be02a, 5, 2.2);
-      return true;
-    },
-
     botTryBreakBlock(bot, target) {
       if (this.mode !== 'survival' || !bot || !target) return false;
       if (bot.cd.break > 0) return true;
@@ -1807,14 +1758,13 @@
 
     botAttack(bot, target, dist, clear) {
       if (!clear || bot.block) return false;
-      const survival = this.mode === 'survival';
       const aim = Math.atan2(-(target.st.x - bot.st.x), -(target.st.z - bot.st.z));
       if (Math.abs(angleTo(bot.yaw, aim)) > 0.72) return false;
       const cd = bot.cd;
       if (dist < 3.05 && cd.sword <= 0) {
         const w = C.weapon('sword');
-        const crit = !survival && C.crit(bot.st);
-        cd.sword = (0.85 + Math.random() * 0.35) * (survival ? 1.05 : 1);
+        const crit = C.crit(bot.st);
+        cd.sword = 0.85 + Math.random() * 0.35;
         bot.swing = 1;
         VOX.Audio.play('swing');
         this.combatHit(bot.id, bot, target, P.dmgOf(w.damage, crit), w, crit);
@@ -1822,7 +1772,7 @@
       }
       if (dist >= 3.05 && dist <= 6.35 && cd.spear <= 0) {
         const w = C.weapon('spear');
-        cd.spear = (1.35 + Math.random() * 0.3) * (survival ? 1.05 : 1);
+        cd.spear = 1.35 + Math.random() * 0.3;
         bot.swing = 1;
         VOX.Audio.play('spear');
         const dx = target.st.x - bot.st.x, dz = target.st.z - bot.st.z;
@@ -1842,20 +1792,17 @@
           this.world.spark(x, bot.st.y + 0.7, z, 0xd8dee6, 8, 2.6);
         }
         const remain = Math.hypot(target.st.x - bot.st.x, target.st.z - bot.st.z);
-        if (remain <= 5.8) this.combatHit(bot.id, bot, target, w.damage + (survival ? 1 : 2), w, false);
+        if (remain <= 5.8) this.combatHit(bot.id, bot, target, w.damage + 2, w, false);
         return true;
       }
-      if (dist > 5.6 && dist <= (survival ? 26 : 28) && cd.bow <= 0) {
-        if (survival && Math.random() < 0.45) { cd.bow = 1.2; return false; }
+      if (dist > 5.6 && dist <= 28 && cd.bow <= 0) {
         const w = C.weapon('bow');
         const eye = C.eye(bot.st, false);
         const ticks = Math.max(1, dist / Math.max(0.2, w.speed));
         const tx = target.st.x + (target.st.vx || 0) * ticks * 0.55;
         const tz = target.st.z + (target.st.vz || 0) * ticks * 0.55;
         const ty = target.st.y + 1 + 0.5 * w.gravity * ticks * (ticks + 1);
-        const miss = survival ? (Math.random() - 0.5) * 1.8 : 0;
-        const missY = survival ? (Math.random() - 0.5) * 0.9 : 0;
-        const dx = tx - eye.x + miss, dy = ty - eye.y + missY, dz = tz - eye.z + miss;
+        const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
         const len = Math.hypot(dx, dy, dz) || 1;
         const dir = { x: dx / len, y: dy / len, z: dz / len };
         const a = {
@@ -1866,13 +1813,13 @@
         };
         this.spawnArrow(a);
         this.arrows.push(a);
-        cd.bow = (1.4 + Math.random() * 0.4) * (survival ? 1.35 : 1);
+        cd.bow = 1.4 + Math.random() * 0.4;
         bot.swing = 1;
         VOX.Audio.play('bow');
         return true;
       }
       if (dist >= 4.2 && dist <= 16 && cd.hook <= 0) {
-        cd.hook = survival ? 8.5 : 7.5;
+        cd.hook = 7.5;
         bot.hookTargetId = target.id;
         bot.hookTtl = 0.55;
         const h = { by: bot.id, x: bot.st.x, y: bot.st.y + 1.1, z: bot.st.z, ttl: 30 };
@@ -2001,22 +1948,13 @@
         return;
       }
 
-      if (this.mode === 'survival') {
-        if (clear) { target.lastSeenPos = { x: target.st.x, y: target.st.y, z: target.st.z }; target.lastSeenAt = performance.now(); }
-        else if (target.lastAttacker === bot.id && (performance.now() - (target.lastHitAt || 0)) < 2500) {
-          target.lastSeenPos = { x: target.st.x, y: target.st.y, z: target.st.z }; target.lastSeenAt = performance.now();
-        }
-      }
-      const seenPos = (this.mode === 'survival' && target.lastSeenPos) ? target.lastSeenPos : target.st;
-      const tx = seenPos.x, ty = seenPos.y, tz = seenPos.z;
-      const dx = tx - st.x, dz = tz - st.z;
+      const dx = target.st.x - st.x, dz = target.st.z - st.z;
       const dist = Math.hypot(dx, dz);
-      const dy = ty - st.y;
-      const aimYaw = Math.atan2(-(target.st.x - st.x), -(target.st.z - st.z));
+      const dy = target.st.y - st.y;
+      const aimYaw = Math.atan2(-dx, -dz);
       const clear = this.botLineClear(st, target.st);
       const lowHp = bot.hp <= 6;
-      const survival = this.mode === 'survival';
-      const needPath = !clear || Math.abs(dy) > 1.1 || (survival && dy > 1.5);
+      const needPath = !clear || Math.abs(dy) > 1.1;
 
       if (needPath && ai.path.length) {
         while (ai.path.length && Math.hypot(ai.path[0].x - st.x, ai.path[0].z - st.z) < 0.55) ai.path.shift();
@@ -2024,10 +1962,10 @@
       if (!needPath) ai.path.length = 0;
       if (needPath && ai.pathT <= 0) {
         const goalMoved = !ai.pathGoal ||
-          Math.hypot(tx - ai.pathGoal.x, tz - ai.pathGoal.z) > 3.2;
+          Math.hypot(target.st.x - ai.pathGoal.x, target.st.z - ai.pathGoal.z) > 3.2;
         if (!ai.path.length || goalMoved || ai.forcePath) {
-          ai.path = this.botFindPath(bot, { st: { x: tx, y: ty, z: tz } });
-          ai.pathGoal = { x: tx, z: tz };
+          ai.path = this.botFindPath(bot, target);
+          ai.pathGoal = { x: target.st.x, z: target.st.z };
           ai.pathT = 0.6 + Math.random() * 0.25;
           ai.forcePath = false;
         }
@@ -2038,7 +1976,7 @@
       if (next && dist > 3.25) {
         moveYaw = Math.atan2(-(next.x - st.x), -(next.z - st.z));
       }
-      bot.yaw += angleTo(bot.yaw, moveYaw) * Math.min(1, dt * (survival ? 10.4 : 11));
+      bot.yaw += angleTo(bot.yaw, moveYaw) * Math.min(1, dt * 11);
       if (Math.abs(angleTo(bot.yaw, aimYaw)) < 0.12 && clear) {
         bot.pitch = clamp(Math.atan2(target.st.y + 1.2 - (st.y + 1.55), Math.max(0.2, dist)), -1, 1);
       } else bot.pitch *= 0.9;
@@ -2067,14 +2005,9 @@
         return false;
       };
 
-      if (lowHp && dist < 8 && !survival) {
+      if (lowHp && dist < 8) {
         if (this.botSafeStep(bot, -fx, -fz, 0.9)) b = true;
         else orbit();
-      } else if (survival && dy > 2.2 && dist < 24) {
-        f = true;
-        if (st.ground && (target.st.y > st.y + 2.2 || !clear)) this.botTowerUp(bot, target);
-        if (!clear) this.botTryBreakBlock(bot, target);
-        if (next && next.jump && st.ground) wantJump = true;
       } else if (next && dist > 2.7) {
         f = true;
         if (next.jump && st.ground) wantJump = true;
@@ -2103,17 +2036,13 @@
       }
 
       if (st.ground && dist < 3.2 && target.swing > 0.28 && ai.dodgeCD <= 0) {
-        ai.dodgeCD = survival ? 1.15 : 1.0;
+        ai.dodgeCD = 1.0;
         ai.strafe *= -1;
-        if (Math.random() < (survival ? 0.5 : 0.55) && bot.cd.block <= 0) {
+        if (Math.random() < 0.55 && bot.cd.block <= 0) {
           ai.blockT = 0.32;
-          bot.cd.block = survival ? 1.55 : 1.4;
+          bot.cd.block = 1.4;
           bot.block = true;
         } else wantJump = true;
-      }
-      if (survival && !clear && dist < 18) {
-        if (st.ground && target.st.y > st.y + 1.8) this.botTowerUp(bot, target);
-        else this.botTryBreakBlock(bot, target);
       }
 
       if (st.ground && dy > 0.8 && dist < 5 && this.botSafeStep(bot, fx, fz, 1.0)) wantJump = true;
@@ -2165,8 +2094,8 @@
         f: f, b: b, l: l, r: r,
         jumpPressed: wantJump,
         jump: ai.jumpHold > 0, sneak: false,
-        sprintKey: dist > 4.2 && (!lowHp || survival) && !bot.block,
-        yaw: bot.yaw, slow: survival ? 0.97 : 1,
+        sprintKey: dist > 4.2 && !lowHp && !bot.block,
+        yaw: bot.yaw, slow: 1,
       };
       const ev = P.tick(st, inp, this.pworld, this.voidY);
       if (st.on && st.on.mover) {
@@ -2178,14 +2107,9 @@
       }
       bot.target.x = st.x; bot.target.y = st.y; bot.target.z = st.z;
       bot.cur.x = st.x; bot.cur.y = st.y; bot.cur.z = st.z;
-      if (survival) {
-        bot.weapon = dist > 8.5 ? (clear && Math.random() < 0.35 ? 'bow' : 'spear') : dist > 3.2 ? 'spear' : 'sword';
-      } else {
-        bot.weapon = dist > 5.6 ? (clear ? 'bow' : 'spear') : dist > 3.05 && clear ? 'spear' : 'sword';
-      }
+      bot.weapon = dist > 5.6 ? (clear ? 'bow' : 'spear') : dist > 3.05 && clear ? 'spear' : 'sword';
       if (bot.block) bot.weapon = 'sword';
       bot.swing = Math.max(0, bot.swing - dt * 5);
-      if (survival && st.ground && target.st.y < st.y - 2.5 && dist > 4) this.botPlaceSupport(bot, st.x + fx * 1.1, st.z + fz * 1.1);
       this.updateBotRope(bot);
       this.updateBotLabel(bot);
     },
@@ -2220,9 +2144,7 @@
       st.jumpBuffer = 0; st.jcd = 0;
       bot.target.x = st.x; bot.target.y = st.y; bot.target.z = st.z;
       bot.cur.x = st.x; bot.cur.y = st.y; bot.cur.z = st.z;
-      const maxHp = bot.maxHp || ((this.mode === 'survival' && bot.bot) ? SURVIVAL_BOT_HP : C.MAX_HP);
-      bot.maxHp = maxHp;
-      bot.hp = maxHp; bot.invuln = 60; bot.lastHit = 0; bot.dead = false;
+      bot.hp = C.MAX_HP; bot.invuln = 60; bot.lastHit = 0; bot.dead = false;
       bot.lastAttacker = null; bot.hookPull = null; bot.hookTargetId = null; bot.hookTtl = 0;
       bot.block = false; bot.swing = 0; bot.weapon = 'sword'; bot.attackCD = 99;
       bot.yaw = s.yaw || 0; bot.targetYaw = bot.yaw; bot.pitch = 0; bot.ai = null;
@@ -2237,7 +2159,7 @@
       const now = performance.now();
       if (!bot._labelAt || now - bot._labelAt > 300) {
         bot._labelAt = now;
-        bot.rig.setLabel(bot.name, Math.max(0, bot.hp), bot.maxHp || C.MAX_HP);
+        bot.rig.setLabel(bot.name, Math.max(0, bot.hp), C.MAX_HP);
       }
     },
 
@@ -3008,10 +2930,9 @@
       this.myId = 'local';
       this.netMode = 'offline';
       const seed = LG.randomSeed();
-      const arena = this.solo.survivalArena && VOX.Arenas[this.solo.survivalArena] ? this.solo.survivalArena : 'survival';
-      this.lastSurvival = { seed: seed, arena: arena };
+      this.lastSurvival = { seed: seed };
       this.setupMatch({
-        mode: 'survival', seed: seed, arena: arena,
+        mode: 'survival', seed: seed, arena: 'survival',
         players: [this.selfPlayer('local')],
       });
     },
@@ -3021,10 +2942,9 @@
       this.myId = 'local';
       this.netMode = 'offline';
       const seed = (this.lastSurvival && this.lastSurvival.seed) || LG.randomSeed();
-      const arena = (this.lastSurvival && this.lastSurvival.arena && VOX.Arenas[this.lastSurvival.arena]) ? this.lastSurvival.arena : (this.solo.survivalArena || 'survival');
-      this.lastSurvival = { seed: seed, arena: arena };
+      this.lastSurvival = { seed: seed };
       this.setupMatch({
-        mode: 'survival', seed: seed, arena: arena,
+        mode: 'survival', seed: seed, arena: 'survival',
         players: [this.selfPlayer('local')],
       });
     },
@@ -3399,7 +3319,7 @@
       const seed = this.room.seed >>> 0;
       const picked = this.room.arena && VOX.Arenas[this.room.arena] ? this.room.arena : '';
       const arena = mode === 'ffa' ? (picked || 'ffa')
-        : mode === 'survival' ? (picked || 'survival')
+        : mode === 'survival' ? 'survival'
         : (mode === 'duel' || mode === 'team') ? (picked || PVP_ARENAS[seed % PVP_ARENAS.length]) : null;
       const config = {
         mode: mode, seed: seed, difficulty: this.room.difficulty, theme: this.room.theme,
@@ -3420,7 +3340,7 @@
       const seed = this.room.seed >>> 0;
       const picked = this.room.arena && VOX.Arenas[this.room.arena] ? this.room.arena : '';
       const arena = mode === 'ffa' ? (picked || 'ffa')
-        : mode === 'survival' ? (picked || 'survival')
+        : mode === 'survival' ? 'survival'
         : (mode === 'duel' || mode === 'team') ? (picked || PVP_ARENAS[seed % PVP_ARENAS.length]) : null;
       const config = {
         mode: mode, seed: seed, difficulty: this.room.difficulty, theme: this.room.theme,
@@ -3645,10 +3565,8 @@
       if (msg.dead !== undefined) e.dead = !!msg.dead;
       if (msg.downed !== undefined) {
         e.downed = !!msg.downed;
-        if (e.downed) e.deathPos = msg.deathPos || e.deathPos || { x: msg.x, y: msg.y, z: msg.z };
-        else { e.deathPos = null; e.reviveT = 0; }
         if (this.mode === 'survival' && this.survival) {
-          if (e.downed) this.survival.downed[id] = e.deathPos;
+          if (e.downed) this.survival.downed[id] = e.deathPos || { x: e.st.x, y: e.st.y, z: e.st.z };
           else delete this.survival.downed[id];
         }
         if (this.mode === 'survival') this.checkSurvivalFail();
@@ -3682,7 +3600,6 @@
         x: st.x, y: st.y, z: st.z, vx: st.vx, vz: st.vz,
         yaw: me.yaw, pitch: me.pitch, sprint: !!st.sprint, ground: !!st.ground,
         dead: !!me.dead, downed: !!me.downed, hp: Math.max(0, me.hp), cp: me.cp,
-        deathPos: me.downed ? me.deathPos : null,
         finished: !!me.finished, finishTime: me.finishTime,
         swing: this.swing, block: !!me.block,
         weapon: me.weapon, slide: st.slideT > 0,

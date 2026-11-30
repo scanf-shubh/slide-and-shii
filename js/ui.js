@@ -99,8 +99,6 @@
       '<div class="row" style="margin-bottom:10px"><label class="field"><span>FFA timer</span><select id="soloFfaTime">' +
       '<option value="300" ' + ((app.solo.ffaTime || 300) === 300 ? 'selected' : '') + '>5 minutes</option>' +
       '<option value="600" ' + (app.solo.ffaTime === 600 ? 'selected' : '') + '>10 minutes</option>' +
-      '</select></label><label class="field"><span>Survival map</span><select id="soloSurvivalArena">' +
-      Object.keys(VOX.Arenas).filter((id) => VOX.Arenas[id].mode === 'pvp').map((id) => '<option value="' + id + '" ' + ((app.solo.survivalArena || 'survival') === id ? 'selected' : '') + '>' + esc(VOX.Arenas[id].name) + '</option>').join('') +
       '</select></label></div>' +
       '<div class="actions"><button class="pri" data-act="solo">Parkour Run <span class="k">timed</span></button>' +
       '<button data-act="ffa">Free For All <span class="k">10 bots</span></button>' +
@@ -121,8 +119,6 @@
     $('soloTheme').onchange = (e) => { app.solo.theme = e.target.value; app.saveProfile(); };
     $('soloArena').onchange = (e) => { app.solo.arena = e.target.value; app.saveProfile(); };
     $('soloFfaTime').onchange = (e) => { app.solo.ffaTime = +e.target.value === 600 ? 600 : 300; app.saveProfile(); };
-    const ssa = $('soloSurvivalArena');
-    if (ssa) ssa.onchange = (e) => { app.solo.survivalArena = e.target.value; app.saveProfile(); };
     document.querySelectorAll('[data-act]').forEach((b) => {
       b.onclick = () => {
         const a = b.dataset.act;
