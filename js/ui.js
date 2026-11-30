@@ -83,43 +83,62 @@
 
     $('overlay').innerHTML =
       '<div class="shell"><div class="brand"><div class="logo"></div><div><h1>VOX ARENA</h1>' +
-      '<p>Procedural parkour races · weapon knockback PvP · 1–4 players</p></div></div>' +
+      '<p>Procedural parkour races · weapon knockback PvP · 1-10 players</p></div></div>' +
       '<div class="grid">' +
       '<div class="stack">' +
       '<div class="panel"><h2>Multiplayer</h2><p class="sub">Create a room and send the 5-letter code to friends, or join theirs.</p>' +
       '<div class="actions"><button class="pri" data-act="create">Create Room <span class="k">host</span></button>' +
       '<button data-act="join">Join Room <span class="k">code</span></button></div>' +
       '<div style="margin-top:12px">' + notice + '</div></div>' +
-      '<div class="panel"><h2>Solo</h2><p class="sub">Randomised seeded courses and a combat duel against the bot.</p>' +
+      '<div class="panel"><h2>Solo &amp; Bots</h2><p class="sub">Randomised seeded courses, bot duels and a 10-bot free-for-all.</p>' +
       '<div class="row" style="margin-bottom:10px"><label class="field"><span>Difficulty</span><select id="soloDiff">' +
       Object.keys(VOX.LevelGen.DIFFICULTY).map((k) => '<option value="' + k + '" ' + (app.solo.difficulty === k ? 'selected' : '') + '>' + VOX.LevelGen.DIFFICULTY[k].name + '</option>').join('') +
       '</select></label><label class="field"><span>Theme</span><select id="soloTheme"><option value="">Random</option>' +
       VOX.LevelGen.THEME_IDS.map((k) => '<option value="' + k + '" ' + (app.solo.theme === k ? 'selected' : '') + '>' + VOX.LevelGen.THEMES[k].name + (VOX.LevelGen.THEMES[k].isNew ? ' · NEW' : '') + '</option>').join('') +
       '</select></label><label class="field"><span>Bot arena</span><select id="soloArena">' + arenaOptions + '</select></label></div>' +
+      '<div class="row" style="margin-bottom:10px"><label class="field"><span>FFA timer</span><select id="soloFfaTime">' +
+      '<option value="300" ' + ((app.solo.ffaTime || 300) === 300 ? 'selected' : '') + '>5 minutes</option>' +
+      '<option value="600" ' + (app.solo.ffaTime === 600 ? 'selected' : '') + '>10 minutes</option>' +
+      '</select></label></div>' +
       '<div class="actions"><button class="pri" data-act="solo">Parkour Run <span class="k">timed</span></button>' +
+      '<button data-act="ffa">Free For All <span class="k">10 bots</span></button>' +
       '<button data-act="bot">Combat Duel vs Bot <span class="k">AI</span></button>' +
       '<button data-act="bridge">Bridge Practice <span class="k">sandbox</span></button></div></div>' +
+      '<div class="panel"><h2>Creative</h2><p class="sub">Endless field, unlimited block types, PvP enabled. Builds save locally and replay as custom maps.</p>' +
+      '<div class="actions"><button data-act="creative">Creative Field <span class="k">build</span></button></div>' +
+      '<div class="slots" style="margin-top:10px">' + (Array.isArray(app.maps) && app.maps.length ? app.maps.map((m) => '<div class="slot"><div class="who"><b>' + esc(m.name || 'Build') + '</b><small>' + ((m.blocks && m.blocks.length) || 0) + ' blocks</small></div><div class="row"><button class="small" data-map-play="' + esc(m.id) + '">Play</button><button class="small" data-map-del="' + esc(m.id) + '">Delete</button></div></div>').join('') : '<div class="slot empty">No saved builds yet</div>') + '</div></div>' +
       '<div class="foot"><button class="ghost" data-act="settings">Settings</button><button class="ghost" data-act="controls">Controls</button><button class="ghost" data-act="stats">Stats</button></div>' +
       '</div>' +
       '<div class="stack">' + UI.profileBlock() +
-      '<div class="panel"><h2>How it works</h2><p class="sub" style="margin:0">Race through a newly generated course, or fight for knockbacks. Everything is procedural: 32px textures, normal maps, eleven themes, moving platforms, ice, slime, speed pads, checkpoints and hazards. Every PvP arena lets you place and break blocks with <b>F</b> / <b>G</b> and cycle block types with <b>B</b>.</p></div>' +
+      '<div class="panel"><h2>How it works</h2><p class="sub" style="margin:0">Race through a newly generated course, or fight for knockbacks. Everything is procedural: 32px textures, normal maps, eleven themes, moving platforms, ice, slime, speed pads, checkpoints and hazards. In PvP and Creative, break with <b>LMB</b>, place with <b>RMB</b>, pick blocks with <b>5-9</b> or the wheel, and save Creative builds with <b>M</b>.</p></div>' +
       '</div></div></div>';
 
     UI.bindProfileBlock(UI.showMenu);
     $('soloDiff').onchange = (e) => { app.solo.difficulty = e.target.value; app.saveProfile(); };
     $('soloTheme').onchange = (e) => { app.solo.theme = e.target.value; app.saveProfile(); };
     $('soloArena').onchange = (e) => { app.solo.arena = e.target.value; app.saveProfile(); };
+    $('soloFfaTime').onchange = (e) => { app.solo.ffaTime = +e.target.value === 600 ? 600 : 300; app.saveProfile(); };
     document.querySelectorAll('[data-act]').forEach((b) => {
       b.onclick = () => {
         const a = b.dataset.act;
         if (a === 'create') app.createRoom();
         else if (a === 'join') UI.showJoin();
         else if (a === 'solo') app.startSolo();
+        else if (a === 'ffa') app.startFfaBots();
         else if (a === 'bot') app.startBot();
         else if (a === 'bridge') app.startBridge();
+        else if (a === 'creative') app.startCreative();
         else if (a === 'settings') UI.showSettings(UI.showMenu);
         else if (a === 'controls') UI.showControls(UI.showMenu);
         else if (a === 'stats') UI.showStats();
+      };
+    });
+    document.querySelectorAll('[data-map-play]').forEach((b) => {
+      b.onclick = () => app.startCreative(b.dataset.mapPlay);
+    });
+    document.querySelectorAll('[data-map-del]').forEach((b) => {
+      b.onclick = () => {
+        if (global.confirm('Delete this saved map?')) app.deleteCreativeMap(b.dataset.mapDel);
       };
     });
   };
@@ -180,10 +199,10 @@
       }
     }
     const modes = [
-      { id: 'race', name: 'Parkour Race', sub: '2–4 players · first to the finish' },
+      { id: 'race', name: 'Parkour Race', sub: '2-10 players · first to the finish' },
       { id: 'duel', name: 'Weapon Duel', sub: '1v1 · first to 5 knockouts' },
       { id: 'team', name: 'Team Battle', sub: '2v2 · shared score' },
-      { id: 'ffa', name: 'Free For All', sub: '2–4 players · most KOs when time runs out' },
+      { id: 'ffa', name: 'Free For All', sub: '2-10 players · most KOs when time runs out' },
     ];
     const modeHtml = modes.map((m) => '<div class="mode ' + (room.mode === m.id ? 'sel' : '') + '" data-mode="' + m.id + '"><b>' + m.name + '</b><small>' + m.sub + '</small></div>').join('');
     const arenaOptions = '<option value="">Random</option>' + Object.keys(VOX.Arenas)
@@ -222,7 +241,7 @@
     $('overlay').innerHTML =
       '<div class="shell"><div class="brand" style="margin-bottom:14px"><div class="logo"></div><div><h1 style="font-size:28px">ROOM ' + esc(room.code) + '</h1><p>' + (isHost ? 'You are the host' : 'Waiting for the host') + ' · ' + esc(app.netMode || 'p2p') + (app.ping ? ' · ' + app.ping + ' ms' : '') + '</p></div></div>' +
       '<div class="grid"><div class="stack">' +
-      '<div class="panel"><h2>Invite</h2><div class="codebox"><div class="code" id="roomCode">' + esc(room.code) + '</div><button class="small" id="copyCode">Copy code</button></div><div class="row" style="margin-top:8px"><button class="small" id="copyInvite">Copy invite link</button></div><div class="notice">Share the invite link or code. Friends open the invite link to auto-join, or paste the code into <b>Join Room</b>. Max 4 players.</div></div>' +
+      '<div class="panel"><h2>Invite</h2><div class="codebox"><div class="code" id="roomCode">' + esc(room.code) + '</div><button class="small" id="copyCode">Copy code</button></div><div class="row" style="margin-top:8px"><button class="small" id="copyInvite">Copy invite link</button></div><div class="notice">Share the invite link or code. Friends open the invite link to auto-join, or paste the code into <b>Join Room</b>. Max 10 players.</div></div>' +
       '<div class="panel"><h2>Players</h2><p class="sub">' + playersHint + '</p><div class="slots">' + slots.join('') + '</div></div>' +
       '</div><div class="stack">' +
       '<div class="panel"><h2>Mode</h2><p class="sub">' + (isHost ? 'Choose the match type.' : 'Host chooses the mode.') + '</p>' +
@@ -322,7 +341,7 @@
     $('overlay').innerHTML =
       '<div class="shell" style="max-width:720px"><div class="brand" style="margin-bottom:14px"><div class="logo"></div><div><h1 style="font-size:26px">CONTROLS</h1><p>Identical movement engine across every mode</p></div></div>' +
       '<div class="panel"><div class="scroll"><table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.9">' +
-      [['W A S D', 'Move'], ['Mouse', 'Look'], ['Space', 'Jump / double jump'], ['C', 'Slide'], ['E', 'Quick grapple (hold to keep pulling)'], ['1 / 2 / 3 / 4', 'Sword / spear / grapple / bow'], ['5', 'Blocks (PvP)'], ['Scroll', 'Change weapon / block'], ['I', 'Inspect player'], ['Tab', 'Scoreboard (hold, PvP)'], ['Shift', 'Sneak (edge guard)'], ['Ctrl / double-tap W', 'Sprint'], ['V', 'First / third person'], ['R', 'Respawn / restart'], ['Esc', 'Pause'], ['Left click', 'Attack / fire bow / break placed block'], ['Right click', 'Spear charge & dash / weapon block / place block']].map((r) => '<tr><td style="width:44%"><kbd>' + r[0] + '</kbd></td><td>' + r[1] + '</td></tr>').join('') +
+      [['W A S D', 'Move'], ['Mouse', 'Look'], ['Space', 'Jump / double jump'], ['C', 'Slide'], ['E', 'Quick grapple (hold to keep pulling)'], ['1 / 2 / 3 / 4', 'Sword / spear / hook / bow'], ['5-9', 'Blocks (PvP / Creative)'], ['Scroll', 'Change weapon / block'], ['I', 'Inspect player'], ['Tab', 'Scoreboard (hold, PvP)'], ['Shift', 'Sneak (edge guard)'], ['Ctrl / double-tap W', 'Sprint'], ['V', 'First / third person'], ['R', 'Respawn / restart'], ['M', 'Save Creative map'], ['Esc', 'Pause'], ['Left click', 'Attack / fire bow / break placed block'], ['Right click', 'Spear charge & dash / weapon block / place block']].map((r) => '<tr><td style="width:44%"><kbd>' + r[0] + '</kbd></td><td>' + r[1] + '</td></tr>').join('') +
       '</table><p class="sub" style="margin-top:12px">Sprint jumps carry the most distance. In PvP, hit while falling for a crit, and reset your sprint with a W-tap to keep strong knockback. Spear lunges at targets in front; the hook pulls rivals toward you. In races, hits only bump rivals. Sneak blocks you from walking off ledges.</p></div>' +
       '<div class="foot"><span class="spacer"></span><button class="ghost" id="ctrlBack">Back</button></div></div></div>';
     $('ctrlBack').onclick = back;

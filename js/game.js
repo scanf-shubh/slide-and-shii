@@ -81,7 +81,7 @@
 
     myId: 'local', room: null, netMode: 'offline', serverAvailable: false, ping: 0,
     mode: null, matchPlayers: [], myIndex: 0, scores: {}, raceResults: [], remotes: new Map(), bot: null, bots: [], me: null,
-    customBlocks: null, unlimitedBuild: false, botNav: null, lastFfa: null,
+    customBlocks: null, unlimitedBuild: false, botNav: null, lastFfa: null, lastCreative: null,
     keys: {}, jumpPressed: false, sprintDouble: false, lastW: 0,
     mouseLeft: false, mouseRight: false, attackCD: 0, attackBuffer: 0, spearCharge: 0, spearChargeActive: false, useCD: 0, swing: 0, stepT: 0, boostCD: 0,
     selected: 0, thirdPerson: false, hadLock: false, pauseFrom: null, pauseStart: 0, inspectId: null,
@@ -365,6 +365,7 @@
       if (k === 'KeyI' && this.state === 'playing') {
         this.inspectId = this.pickInspectTarget();
       }
+      if (k === 'KeyM' && this.mode === 'creative') this.saveCreativeMap();
       if (k.indexOf('Digit') === 0) this.selectSlot(+k.slice(5) - 1);
     },
 
@@ -1356,9 +1357,7 @@
       const consider = (e) => {
         if (!e || e === bot || e.id === bot.id || e.dead || e.finished) return;
         const d = Math.hypot(e.st.x - bot.st.x, e.st.z - bot.st.z);
-        let score = d;
-        if (e === this.me) score -= 1.5;
-        if (this.botLineClear(bot.st, e.st)) score -= 3;
+        const score = d - (e === this.me ? 1.5 : 0);
         if (score < bestScore) { bestScore = score; best = e; }
       };
       if (this.me && !this.me.dead && !this.me.finished) consider(this.me);
@@ -1423,7 +1422,7 @@
       seen.set(sx + ',' + sz + ',' + Math.round(sy * 4), 0);
       const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
       let best = start, bestH = start.f, goal = null;
-      for (let iter = 0; iter < 720 && open.length; iter++) {
+      for (let iter = 0; iter < 560 && open.length; iter++) {
         let oi = 0;
         for (let i = 1; i < open.length; i++) if (open[i].f < open[oi].f) oi = i;
         const cur = open.splice(oi, 1)[0];
@@ -1482,6 +1481,15 @@
       return this.botCellOpen(cx, cz, floor);
     },
 
+    botAheadFloor(bot, ux, uz, reach) {
+      const st = bot.st;
+      const len = Math.hypot(ux, uz) || 1;
+      const r = reach || 0.95;
+      const cx = Math.floor(st.x + (ux / len) * r);
+      const cz = Math.floor(st.z + (uz / len) * r);
+      return this.botCellFloor(cx, cz, st.y);
+    },
+
     botCanPlace() {
       if (!this.allowBuild && this.mode !== 'bridge' && this.mode !== 'creative') return false;
       if (!this.unlimitedBuild && this.mode !== 'bridge' && (this.placedCount || 0) >= 120) return false;
@@ -1490,6 +1498,7 @@
 
     botPlace(bot, ux, uz, cover) {
       if (!this.botCanPlace() || bot.cd.build > 0) return false;
+      bot.cd.build = 0.55;
       const st = bot.st;
       const len = Math.hypot(ux, uz) || 1;
       const off = cover ? 1.65 : 1.15;
@@ -1505,7 +1514,6 @@
       if (!P.canPlaceBlock(this.pworld, cell, players)) return false;
       const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: cover ? 2 : 1, t: 'stone_brick' };
       this.addBlockObject(b);
-      bot.cd.build = 0.4;
       VOX.Audio.play('place');
       this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 5, 2);
       return true;
@@ -1738,7 +1746,7 @@
       const aimYaw = Math.atan2(-dx, -dz);
       const clear = this.botLineClear(st, target.st);
       const lowHp = bot.hp <= 6;
-      const needPath = dist > 3.05 || !clear;
+      const needPath = !clear || Math.abs(dy) > 1.1;
 
       if (needPath && ai.path.length) {
         while (ai.path.length && Math.hypot(ai.path[0].x - st.x, ai.path[0].z - st.z) < 0.55) ai.path.shift();
@@ -1746,11 +1754,11 @@
       if (!needPath) ai.path.length = 0;
       if (needPath && ai.pathT <= 0) {
         const goalMoved = !ai.pathGoal ||
-          Math.hypot(target.st.x - ai.pathGoal.x, target.st.z - ai.pathGoal.z) > 2.2;
+          Math.hypot(target.st.x - ai.pathGoal.x, target.st.z - ai.pathGoal.z) > 3.2;
         if (!ai.path.length || goalMoved || ai.forcePath) {
           ai.path = this.botFindPath(bot, target);
           ai.pathGoal = { x: target.st.x, z: target.st.z };
-          ai.pathT = 0.45 + Math.random() * 0.2;
+          ai.pathT = 0.6 + Math.random() * 0.25;
           ai.forcePath = false;
         }
       }
@@ -1789,7 +1797,7 @@
         return false;
       };
 
-      if (lowHp && dist < 3.8) {
+      if (lowHp && dist < 8) {
         if (this.botSafeStep(bot, -fx, -fz, 0.9)) b = true;
         else orbit();
       } else if (next && dist > 2.7) {
@@ -1798,8 +1806,11 @@
         const floor = this.botCellFloor(Math.floor(next.x), Math.floor(next.z), st.y);
         if (floor !== null && floor > st.y + 0.3 && st.ground) wantJump = true;
       } else if (dist > 2.55) {
-        if (clear && this.botSafeStep(bot, fx, fz, 0.95)) f = true;
-        else if (!bridgeAhead()) {
+        if (clear && this.botSafeStep(bot, fx, fz, 0.95)) {
+          f = true;
+          const ahead = this.botAheadFloor(bot, fx, fz, 0.95);
+          if (st.ground && ahead !== null && ahead > st.y + 0.35) wantJump = true;
+        } else if (!bridgeAhead()) {
           if (this.botSafeStep(bot, rx, rz, 0.9)) r = true;
           else if (this.botSafeStep(bot, -rx, -rz, 0.9)) l = true;
           else wantJump = st.ground;
@@ -1809,7 +1820,7 @@
         else orbit();
       }
 
-      if (dist < 3.6 && clear) {
+      if (dist < 3.6 && clear && !lowHp) {
         orbit();
         if (dist > 2.15) f = true;
       }
@@ -1841,6 +1852,11 @@
 
       if (!bot.block) {
         this.botAttack(bot, target, dist, clear);
+      }
+
+      if (st.ground && bot.cd.cover <= 0 && dist > 2.2 && dist < 12 &&
+          (lowHp || target.weapon === 'bow' || target.swing > 0.55)) {
+        if (this.botPlace(bot, dx, dz, true)) bot.cd.cover = 2.8 + Math.random() * 1.4;
       }
 
       ai.stuckT += dt;
@@ -1977,7 +1993,15 @@
       this.pworld.push(b);
       this.world.addBox(b);
       this.placedCount = (this.placedCount || 0) + 1;
-      this.botNav = null;
+      if (this.botNav && b.w === 1 && b.d === 1) {
+        const key = Math.floor(b.x) + ',' + Math.floor(b.z);
+        let tops = this.botNav.cells.get(key);
+        if (!tops) { tops = []; this.botNav.cells.set(key, tops); }
+        tops.push(b.y);
+        tops.sort((a, c) => c - a);
+      } else {
+        this.botNav = null;
+      }
     },
 
     removeBlockObject(b) {
@@ -2450,6 +2474,7 @@
       if (this.viewmodel.holder) this.viewmodel.holder.scale.setScalar(0.46);
       if (mode === 'bridge') this.viewmodel.setSlot(1, HOTBAR[0].type);
       else if (this.viewmodel.setWeapon) this.viewmodel.setWeapon('sword');
+      if (mode === 'creative') this.updateHeldSlot();
 
       this.remotes = new Map();
       this.bot = null;
@@ -2500,7 +2525,7 @@
         vx: 0, vz: 0, ground: true, sprint: false,
         cp: 0, finished: false, finishTime: 0, _labelAt: 0,
         ai: null, hookPull: null, hookTargetId: null, hookTtl: 0,
-        cd: { sword: 0, spear: 0, bow: 0, hook: 0, grapple: 0, build: 0, block: 0 },
+        cd: { sword: 0, spear: 0, bow: 0, hook: 0, grapple: 0, build: 0, block: 0, cover: 0 },
       };
     },
 
@@ -2646,6 +2671,65 @@
       });
     },
 
+    startCreative(mapId) {
+      this.leaveNet();
+      this.myId = 'local';
+      this.netMode = 'offline';
+      if (!Array.isArray(this.maps)) this.maps = [];
+      const map = mapId ? this.maps.find((m) => m && m.id === mapId) : null;
+      this.lastCreative = map ? { mapId: map.id } : null;
+      this.setupMatch({
+        mode: 'creative', seed: LG.randomSeed(), arena: 'field',
+        players: [this.selfPlayer('local')],
+        customBlocks: map && Array.isArray(map.blocks) ? map.blocks : null,
+      });
+      if (map) VOX.UI.toast('Loaded ' + map.name, '#35e0e8');
+      else VOX.UI.toast('Creative field', '#8be02a');
+    },
+
+    creativeBlocks() {
+      return (this.blocks || []).filter((b) => b && b.placed && !b.isEnclosure && !b.mover && b.t !== 'wall');
+    },
+
+    saveCreativeMap(name) {
+      if (this.mode !== 'creative') return null;
+      if (!Array.isArray(this.maps)) this.maps = [];
+      const blocks = this.creativeBlocks().map((b) => ({
+        x: b.x, y: b.y, z: b.z, w: b.w, d: b.d, th: b.th, t: b.t,
+      }));
+      if (!blocks.length) {
+        VOX.UI.toast('Place some blocks first', '#ffd23f');
+        return null;
+      }
+      if (blocks.length > 1200) {
+        VOX.UI.toast('Build is too large to save (1200 blocks max)', '#ff5b5b');
+        return null;
+      }
+      const label = String(name || global.prompt('Map name', 'My Build') || '').trim().slice(0, 24);
+      if (!label) return null;
+      let map = this.maps.find((m) => m && m.name === label);
+      if (!map) {
+        map = { id: 'map' + Date.now().toString(36), name: label, arena: 'field', blocks: blocks, updated: Date.now() };
+        this.maps.unshift(map);
+      } else {
+        map.blocks = blocks;
+        map.arena = 'field';
+        map.updated = Date.now();
+      }
+      if (this.maps.length > 24) this.maps.length = 24;
+      this.lastCreative = { mapId: map.id };
+      this.saveProfile();
+      VOX.UI.toast('Saved map "' + label + '"', '#8be02a');
+      return map;
+    },
+
+    deleteCreativeMap(id) {
+      if (!Array.isArray(this.maps)) return;
+      this.maps = this.maps.filter((m) => !m || m.id !== id);
+      this.saveProfile();
+      VOX.UI.showMenu();
+    },
+
     playerInfo() {
       return { name: this.profile.name, skin: this.profile.skin, color: this.profile.color };
     },
@@ -2746,7 +2830,7 @@
       if (!this.room || !id) return;
       let p = this.room.players.find((x) => x.id === id);
       if (!p) {
-        if (this.room.players.length >= 4) return;
+        if (this.room.players.length >= MAX_PLAYERS) return;
         p = { id: id, name: 'Friend', skin: 'steve', color: '#ffd23f', team: 0, ready: false };
         this.room.players.push(p);
       }
@@ -2871,7 +2955,7 @@
         } catch (e) {}
         return;
       }
-      if (this.room.players.length >= 4) {
+      if (this.room.players.length >= MAX_PLAYERS) {
         try {
           this.net.sendToClient(d.client.id, { type: 'room_full' });
           setTimeout(() => { try { d.conn.close(); } catch (e) {} }, 180);
@@ -3331,11 +3415,14 @@
         '<div class="shell" style="max-width:460px;margin:auto"><div class="panel"><h2>Paused</h2>' +
         '<p class="sub">' + esc(this.levelName || '') + (this.room ? ' · room ' + esc(this.room.code) : '') + '</p>' +
         '<div class="actions"><button class="pri" id="pauseResume">Resume</button>' +
+        (this.mode === 'creative' ? '<button id="pauseSaveMap">Save Map</button>' : '') +
         '<button id="pauseSettings">Settings</button>' +
         '<button id="pauseControls">Controls</button>' +
         '<button class="danger" id="pauseLeave">' + (this.room ? 'Leave Room' : 'Quit to Menu') + '</button></div>' +
-        '<div class="notice" style="margin-top:12px">' + (this.mode === 'race' || this.mode === 'solo' ? 'The timer is paused.' : 'The match is paused.') + '</div></div></div>';
+        '<div class="notice" style="margin-top:12px">' + (this.mode === 'creative' ? 'Unlimited blocks. Press M or Save Map to store this build.' : (this.mode === 'race' || this.mode === 'solo' ? 'The timer is paused.' : 'The match is paused.')) + '</div></div></div>';
       document.getElementById('pauseResume').onclick = () => this.resumeGame();
+      const saveMap = document.getElementById('pauseSaveMap');
+      if (saveMap) saveMap.onclick = () => this.saveCreativeMap();
       document.getElementById('pauseSettings').onclick = () => VOX.UI.showSettings(() => this.showPause());
       document.getElementById('pauseControls').onclick = () => VOX.UI.showControls(() => this.showPause());
       document.getElementById('pauseLeave').onclick = () => this.leaveRoom();
@@ -3473,6 +3560,9 @@
         } else if (this.mode === 'bot') {
           const b = this.scores.bot || { kills: 0 };
           h.scoreText = 'KOs ' + mine.kills + ' / 5 · Bot ' + (b.kills || 0) + ' / 5';
+        } else if (this.mode === 'creative') {
+          h.scoreText = 'Creative · ' + this.creativeBlocks().length + ' blocks';
+          h.time = 'CREATIVE';
         } else {
           let opp = null;
           this.matchPlayers.forEach((p) => { if (p.id !== this.myId) opp = this.scores[p.id]; });
@@ -3509,7 +3599,9 @@
       } else {
         const slots = this.activeSlots();
         h.hotbar = slots.map((s, i) => ({ label: s.label, color: s.color, selected: i === this.selected }));
-        if (pvp) {
+        if (this.mode === 'creative') {
+          h.hint = '<kbd>1-4</kbd> weapons | <kbd>5-9</kbd> + wheel: blocks | <kbd>LMB</kbd> break | <kbd>RMB</kbd> place | <kbd>M</kbd> save map | <kbd>Space</kbd>x2 jump';
+        } else if (pvp) {
           h.hint = '<kbd>1-4</kbd> weapons' + (this.allowBuild ? ' | <kbd>5</kbd> blocks' : '') +
             ' | <kbd>LMB</kbd> attack / break placed blocks | <kbd>RMB</kbd> spear charge / guard / place block | <kbd>Tab</kbd> scores | <kbd>C</kbd> slide | <kbd>Space</kbd>x2 jump';
         } else if (this.mode === 'race') {

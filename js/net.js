@@ -157,7 +157,7 @@
           }
           if (msg.type === 'room_full') {
             clearTimeout(timeout);
-            reject(new Error('That room is full (max 4 players).'));
+            reject(new Error('That room is full (max 10 players).'));
             this.disconnect();
             return;
           }
@@ -323,7 +323,7 @@
             }
             if (msg.type === 'room_full' || msg.type === 'room_closed') {
               clearTimeout(timeout);
-              fail(new Error(msg.type === 'room_full' ? 'That room is full (max 4 players).' : 'That room is not accepting players right now.'));
+              fail(new Error(msg.type === 'room_full' ? 'That room is full (max 10 players).' : 'That room is not accepting players right now.'));
               return;
             }
             this.emit('msg', msg);
