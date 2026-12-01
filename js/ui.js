@@ -76,9 +76,13 @@
     const notice = online
       ? '<div class="notice">LAN server detected — rooms will connect over WebSocket.</div>'
       : '<div class="notice">PeerJS rooms work from any static host. Add <b>server.js</b> for a dedicated LAN server.</div>';
-    const arenaOptions = '<option value="">Random</option>' + Object.keys(VOX.Arenas)
+      const arenaOptions = '<option value="">Random</option>' + Object.keys(VOX.Arenas)
       .filter((id) => VOX.Arenas[id].mode === 'pvp')
       .map((id) => '<option value="' + id + '" ' + (app.solo.arena === id ? 'selected' : '') + '>' + esc(VOX.Arenas[id].name) + (VOX.Arenas[id].isNew ? ' · NEW' : '') + '</option>')
+      .join('');
+      const survivalArenaOptions = Object.keys(VOX.Arenas)
+      .filter((id) => VOX.Arenas[id].mode === 'pvp')
+      .map((id) => '<option value="' + id + '" ' + ((app.solo.survivalArena || 'survival') === id ? 'selected' : '') + '>' + esc(VOX.Arenas[id].name) + (VOX.Arenas[id].isNew ? ' · NEW' : '') + '</option>')
       .join('');
 
     $('overlay').innerHTML =
@@ -99,7 +103,7 @@
       '<div class="row" style="margin-bottom:10px"><label class="field"><span>FFA timer</span><select id="soloFfaTime">' +
       '<option value="300" ' + ((app.solo.ffaTime || 300) === 300 ? 'selected' : '') + '>5 minutes</option>' +
       '<option value="600" ' + (app.solo.ffaTime === 600 ? 'selected' : '') + '>10 minutes</option>' +
-      '</select></label></div>' +
+      '</select></label><label class="field"><span>Survival map</span><select id="soloSurvivalArena">' + survivalArenaOptions + '</select></label></div>' +
       '<div class="actions"><button class="pri" data-act="solo">Parkour Run <span class="k">timed</span></button>' +
       '<button data-act="ffa">Free For All <span class="k">10 bots</span></button>' +
       '<button data-act="survival">Survival Waves <span class="k">co-op</span></button>' +
@@ -119,6 +123,7 @@
     $('soloTheme').onchange = (e) => { app.solo.theme = e.target.value; app.saveProfile(); };
     $('soloArena').onchange = (e) => { app.solo.arena = e.target.value; app.saveProfile(); };
     $('soloFfaTime').onchange = (e) => { app.solo.ffaTime = +e.target.value === 600 ? 600 : 300; app.saveProfile(); };
+    $('soloSurvivalArena').onchange = (e) => { app.solo.survivalArena = e.target.value; app.saveProfile(); };
     document.querySelectorAll('[data-act]').forEach((b) => {
       b.onclick = () => {
         const a = b.dataset.act;
@@ -126,7 +131,7 @@
         else if (a === 'join') UI.showJoin();
         else if (a === 'solo') app.startSolo();
         else if (a === 'ffa') app.startFfaBots();
-        else if (a === 'survival') app.startSurvival();
+        else if (a === 'survival') app.startSurvival(app.solo.survivalArena || 'survival');
         else if (a === 'bot') app.startBot();
         else if (a === 'bridge') app.startBridge();
         else if (a === 'creative') app.startCreative();

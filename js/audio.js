@@ -33,7 +33,8 @@
     } catch (e) {}
   }
 
-  function play(name) {
+  function play(name, src) {
+    if (VOX.Audio && VOX.Audio.suppressNonLocal && src && src !== 'local') return;
     switch (name) {
       case 'swing':
         tone(240, 0.07, 'triangle', 0.06, 90);
@@ -154,6 +155,7 @@
 
   VOX.Audio = {
     play,
+    suppressNonLocal: false,
     setVolume(v) { volume = Math.max(0, Math.min(1, v)); },
   };
 })(window);
