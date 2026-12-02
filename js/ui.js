@@ -107,7 +107,7 @@
       '<div class="actions"><button class="pri" data-act="solo">Parkour Run <span class="k">timed</span></button>' +
       '<button data-act="ffa">Free For All <span class="k">10 bots</span></button>' +
       '<button data-act="survival">Survival Waves <span class="k">co-op</span></button>' +
-      '<button data-act="bot">Combat Duel vs Bot <span class="k">AI</span></button>' +
+      '<button data-act="bot">Combat Duel vs APEX <span class="k">Insane AI</span></button>' +
       '<button data-act="bridge">Bridge Practice <span class="k">sandbox</span></button></div></div>' +
       '<div class="panel"><h2>Creative</h2><p class="sub">Endless field, unlimited block types, PvP enabled. Builds save locally and replay as custom maps.</p>' +
       '<div class="actions"><button data-act="creative">Creative Field <span class="k">build</span></button></div>' +
@@ -115,7 +115,7 @@
       '<div class="foot"><button class="ghost" data-act="settings">Settings</button><button class="ghost" data-act="controls">Controls</button><button class="ghost" data-act="stats">Stats</button></div>' +
       '</div>' +
       '<div class="stack">' + UI.profileBlock() +
-      '<div class="panel"><h2>How it works</h2><p class="sub" style="margin:0">Race through a newly generated course, fight for knockbacks, or survive 10 bot waves. Everything is procedural: 32px textures, normal maps, themes, moving platforms, ice, slime, speed pads, checkpoints and hazards. In PvP, Creative, and Survival, break with <b>LMB</b>, place with <b>RMB</b>, pick blocks with <b>5-9</b> or the wheel, heal with <b>Q</b>, and save Creative builds with <b>M</b>.</p></div>' +
+      '<div class="panel"><h2>How it works</h2><p class="sub" style="margin:0">Race through a newly generated course, fight for knockbacks, or survive 5 bot waves and beat the final APEX boss duo. Everything is procedural: 32px textures, normal maps, themes, moving platforms, ice, slime, speed pads, checkpoints and hazards. In PvP, Creative, and Survival, break with <b>LMB</b>, place with <b>RMB</b>, pick blocks with <b>5-9</b> or the wheel, heal with <b>Q</b>, and save Creative builds with <b>M</b>.</p></div>' +
       '</div></div></div>';
 
     UI.bindProfileBlock(UI.showMenu);
@@ -212,7 +212,7 @@
       { id: 'duel', name: 'Weapon Duel', sub: '1v1 · first to 5 knockouts' },
       { id: 'team', name: 'Team Battle', sub: '2v2 · shared score' },
       { id: 'ffa', name: 'Free For All', sub: '2-10 players · most KOs when time runs out' },
-      { id: 'survival', name: 'Survival', sub: '1-5 players · 10 bot waves, build & revive' },
+      { id: 'survival', name: 'Survival', sub: '1-5 players · 5 waves, final APEX duo' },
     ];
     const modeHtml = modes.map((m) => '<div class="mode ' + (room.mode === m.id ? 'sel' : '') + '" data-mode="' + m.id + '"><b>' + m.name + '</b><small>' + m.sub + '</small></div>').join('');
     const arenaOptions = '<option value="">Random</option>' + Object.keys(VOX.Arenas)
@@ -223,28 +223,29 @@
     const canStart =
       room.mode === 'race' ? room.players.length >= 1 :
       room.mode === 'survival' ? room.players.length >= 1 && room.players.length <= 5 :
-      room.mode === 'duel' ? room.players.length === 2 :
-      room.mode === 'team' ? room.players.length === 4 :
+      room.mode === 'duel' ? room.players.length >= 1 :
+      room.mode === 'team' ? room.players.length >= 1 :
       room.players.length >= 2;
 
     const teamsOk = room.mode !== 'team' || (
-      room.players.filter((p) => (p.team & 1) === 0).length === 2 &&
-      room.players.filter((p) => (p.team & 1) === 1).length === 2
+      room.players.filter((p) => (p.team & 1) === 0).length <= 2 &&
+      room.players.filter((p) => (p.team & 1) === 1).length <= 2
     );
     const allReady = room.players.every((p) => p.host || p.ready);
     const startOk = isHost && canStart && teamsOk && allReady;
-    const needText = room.mode === 'duel' ? '2 players'
-      : room.mode === 'team' ? '4 players (2 vs 2)'
+    const needText = room.mode === 'duel' ? '1+ player (APEX bot fills)'
+      : room.mode === 'team' ? '1+ player (APEX bots fill 2v2)'
       : room.mode === 'survival' ? '1-5 players'
       : room.mode === 'ffa' ? '2 or more players' : 'players';
     const msgHtml = startOk ? '' : '<div class="notice warn">' + (
-      !teamsOk ? 'Teams must be 2 vs 2. Tap Cyan or Red to switch.' :
+      !teamsOk ? 'Max 2 humans per team. Tap Cyan or Red to switch.' :
       canStart ? 'Waiting for everyone to ready up.' :
       'Need ' + needText + ' to start.'
     ) + '</div>';
     const playersHint = room.mode === 'team'
-      ? 'Tap Cyan/Red to switch teams. The host can also move players.'
-      : 'Ready up before the host starts.';
+      ? 'Tap Cyan/Red to switch teams. Missing slots become APEX super bots.'
+      : (room.mode === 'duel' ? 'Missing opponent becomes an APEX super bot.'
+      : 'Ready up before the host starts.');
 
     const bottom = isHost
       ? '<button class="pri" id="lobbyStart" ' + (startOk ? '' : 'disabled') + '>Start Match</button>'
@@ -267,7 +268,7 @@
         '<option value="300" ' + ((room.ffaTime || 300) === 300 ? 'selected' : '') + '>5 minutes</option>' +
         '<option value="600" ' + (room.ffaTime === 600 ? 'selected' : '') + '>10 minutes</option>' +
         '</select></label>' : '') +
-      (room.mode === 'survival' ? '<div class="notice" style="margin-top:8px">Survive 10 bot waves. Build during prep, heal with Q, walk over a downed teammate\'s body to revive them instantly.</div>' : '') + '</div>' +
+      (room.mode === 'survival' ? '<div class="notice" style="margin-top:8px">Survive 5 bot waves. Build during prep, heal with Q, walk over a downed teammate\'s body to revive them instantly. Wave 5 unleashes 2 full-power APEX bosses.</div>' : '') + '</div>' +
       '<div class="row" style="margin-top:10px;align-items:center"><div class="pill cy" style="flex:1;justify-content:center">Seed ' + room.seed + '</div>' +
       (isHost ? '<button class="small" id="reroll">Reroll</button>' : '') + '</div>' +
       '<div id="lobbyMsg" style="margin-top:10px">' + msgHtml + '</div>' +
