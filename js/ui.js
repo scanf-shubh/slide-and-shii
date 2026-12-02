@@ -267,7 +267,7 @@
         '<option value="300" ' + ((room.ffaTime || 300) === 300 ? 'selected' : '') + '>5 minutes</option>' +
         '<option value="600" ' + (room.ffaTime === 600 ? 'selected' : '') + '>10 minutes</option>' +
         '</select></label>' : '') +
-      (room.mode === 'survival' ? '<div class="notice" style="margin-top:8px">Survive 10 bot waves. Build during prep, heal with Q, revive teammates by standing on their downed spot.</div>' : '') + '</div>' +
+      (room.mode === 'survival' ? '<div class="notice" style="margin-top:8px">Survive 10 bot waves. Build during prep, heal with Q, walk over a downed teammate\'s body to revive them instantly.</div>' : '') + '</div>' +
       '<div class="row" style="margin-top:10px;align-items:center"><div class="pill cy" style="flex:1;justify-content:center">Seed ' + room.seed + '</div>' +
       (isHost ? '<button class="small" id="reroll">Reroll</button>' : '') + '</div>' +
       '<div id="lobbyMsg" style="margin-top:10px">' + msgHtml + '</div>' +

@@ -939,7 +939,7 @@
         return;
       }
 
-      if (this.multiplayer) {
+      if (this.multiplayer && !target.bot) {
         this.net.send({ type: 'hit', victim: target.id, dmg: dmg, crit: crit, kb: kb, yaw: yaw, by: this.myId, weapon: w.id });
         VOX.Audio.play(crit ? 'crit' : 'hit');
         return;
@@ -953,6 +953,7 @@
           st.vy = 0.135 * kbMult;
           target.lastAttacker = me.id;
           target.lastWeapon = w.id;
+          target.lastHitAt = performance.now();
           VOX.Audio.play(crit ? 'crit' : 'hit');
           if (target.hp <= 0) this.onBotDeath(target, this.myId);
         } else VOX.Audio.play('hit');
@@ -1141,7 +1142,7 @@
         VOX.Audio.play('hit');
         return;
       }
-      if (this.multiplayer && byId === this.myId) {
+      if (this.multiplayer && byId === this.myId && !target.bot) {
         this.net.send({
           type: 'hit', victim: target.id, dmg: w.damage, crit: false,
           kb: w.kb, vy: w.kbVy || 0.135, yaw: yaw, by: byId, weapon: 'bow',
@@ -1160,6 +1161,7 @@
         target.st.vy = (w.kbVy || 0.11) * kbMult;
         target.lastAttacker = byId;
         target.lastWeapon = 'bow';
+        target.lastHitAt = performance.now();
         this.noteBotAlert(target, byId, this.entById(byId), true);
         VOX.Audio.play('hit');
         if (target.hp <= 0) {
@@ -1278,7 +1280,8 @@
         if (this.localRig) this.localRig.root.visible = false;
         VOX.Audio.play('kill');
         this.world.spark(me.st.x, me.st.y + 1, me.st.z, 0xff5c5c, 16, 4);
-        VOX.UI.toast('Downed! Teammate can revive you', '#ff5b5b');
+        VOX.UI.toast('Downed! Walk over a teammate to revive', '#ff5b5b');
+        this.spawnDownedBody(this.myId, me.deathPos, this.colorOf(this.myId));
         this.hitPause = 0;
         this.shake = 0;
         this.shakeT = 0;
@@ -1517,7 +1520,38 @@
         const cand = this.sanitizeSpawn(pool[(i + j) % pool.length]);
         if (this.isSafeGround(cand.x, cand.y, cand.z)) return cand;
       }
-      return this.sanitizeSpawn(base);
+      const fallback = this.sanitizeSpawn(base);
+      for (let r = 1; r <= 16; r++) {
+        for (let a = 0; a < 16; a++) {
+          const ang = (a / 16) * Math.PI * 2;
+          const cand = this.sanitizeSpawn({
+            x: fallback.x + Math.cos(ang) * r,
+            y: fallback.y, z: fallback.z + Math.sin(ang) * r,
+            yaw: fallback.yaw,
+          });
+          if (this.isSafeGround(cand.x, cand.y, cand.z)) return cand;
+        }
+      }
+      return this.findSolidSpawnNear(fallback.x, fallback.z, fallback.yaw || 0);
+    },
+
+    findSolidSpawnNear(nearX, nearZ, yaw) {
+      const blocks = this.pworld || [];
+      let best = null, bestD = Infinity;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b || b.mover || b.isEnclosure || b.t === 'wall') continue;
+        const th = b.th === undefined ? 1 : b.th;
+        if (!(th > 0) || !(b.w > 0) || !(b.d > 0)) continue;
+        if (P.boxHit(this.pworld, b.x, b.y + 0.06, b.z)) continue;
+        if (P.boxHit(this.pworld, b.x, b.y + 1.45, b.z)) continue;
+        const d = Math.hypot(b.x - nearX, b.z - nearZ);
+        if (d < bestD) {
+          bestD = d;
+          best = { x: b.x, y: b.y + 0.02, z: b.z, yaw: yaw || 0 };
+        }
+      }
+      return best;
     },
 
     isSafeGround(x, y, z) {
@@ -1526,29 +1560,69 @@
       let top = -Infinity;
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
+        if (b.mover) continue;
         const th = b.th === undefined ? 1 : b.th;
         if (x <= b.x - b.w / 2 + 0.3 || x >= b.x + b.w / 2 - 0.3) continue;
         if (z <= b.z - b.d / 2 + 0.3 || z >= b.z + b.d / 2 - 0.3) continue;
         if (b.y <= y + 0.5 && b.y - th >= y - 2.5 && b.y > top) top = b.y;
       }
       if (!isFinite(top)) return false;
-      return !P.boxHit(this.pworld, x, top + 0.04, z);
+      if (P.boxHit(this.pworld, x, top + 0.06, z)) return false;
+      if (P.boxHit(this.pworld, x, top + 1.55, z)) return false;
+      return true;
     },
 
     survivalIntel() {
       if (!this.isSurvival()) return null;
-      if (!this._survivalIntel) this._survivalIntel = { target: null, anchor: null, breaches: [], alive: [], aliveAt: 0 };
+      if (!this._survivalIntel) this._survivalIntel = { target: null, anchor: null, breaches: [], alive: [], aliveAt: 0, pressers: null, pressAt: 0 };
       const intel = this._survivalIntel;
       const now = performance.now();
       const me = this.me;
-      if (me && !me.dead && !me.finished && !me.downed) {
-        intel.target = { x: me.st.x, y: me.st.y, z: me.st.z, at: now };
+      if (me && me.st && this.state === 'playing' && !me.finished) {
+        const src = me.downed && me.deathPos ? me.deathPos : me.st;
+        intel.target = { x: src.x, y: src.y, z: src.z, at: now };
       }
       if (now - (intel.aliveAt || 0) > 120) {
         intel.alive = this.bots.filter((b) => b.bot && !b.dead && b.waveEnemy);
         intel.aliveAt = now;
       }
       return intel;
+    },
+
+    survivalPressers(intel) {
+      if (!this.isSurvival() || !intel) return null;
+      const now = performance.now();
+      if (intel.pressers && now - (intel.pressAt || 0) < 250) return intel.pressers;
+      const alive = (intel.alive && intel.alive.length) ? intel.alive : this.bots.filter((b) => b.bot && !b.dead && b.waveEnemy);
+      const target = intel.target || (this.me && this.me.st ? this.me.st : null);
+      if (!target) { intel.pressers = new Set(); intel.pressAt = now; return intel.pressers; }
+      const maxPress = Math.max(1, Math.min(3, Math.ceil(alive.length / 4)));
+      const rank = (b) => Math.hypot(b.st.x - target.x, b.st.z - target.z);
+      const sorted = alive.slice().sort((a, b) => rank(a) - rank(b));
+      const picked = new Set();
+      if (intel.pressers) {
+        for (let i = 0; i < sorted.length && picked.size < maxPress; i++) {
+          if (intel.pressers.has(sorted[i].id) && rank(sorted[i]) < 10 + maxPress * 1.5) picked.add(sorted[i].id);
+        }
+      }
+      for (let i = 0; i < sorted.length && picked.size < maxPress; i++) picked.add(sorted[i].id);
+      intel.pressers = picked;
+      intel.pressAt = now;
+      return picked;
+    },
+
+    botRingGoal(bot, target) {
+      const ai = bot.ai;
+      if (ai.ringAngle === undefined) {
+        const n = parseInt(String(bot.id).replace(/\D/g, '') || '0', 10) || 0;
+        ai.ringAngle = (n * 2.399963) % (Math.PI * 2);
+        ai.ringRadius = 7 + (n % 3) * 2.8;
+      }
+      return {
+        x: target.x + Math.cos(ai.ringAngle) * ai.ringRadius,
+        y: target.y,
+        z: target.z + Math.sin(ai.ringAngle) * ai.ringRadius,
+      };
     },
 
     survivalRole(bot) {
@@ -1605,8 +1679,10 @@
             if (ny < (this.voidY || -20) + 1) continue;
             if (P.boxHit(this.pworld, nx, ny, nz)) continue;
             const floor = this.botCellFloor(Math.floor(nx), Math.floor(nz), ny + 1);
-            const fy = floor !== null ? floor + 0.02 : ny;
-            if (!P.boxHit(this.pworld, nx, fy, nz)) {
+            if (floor === null) continue;
+            const fy = floor + 0.02;
+            if (fy < (this.basinY || this.voidY + 2) + 0.5) continue;
+            if (!P.boxHit(this.pworld, nx, fy, nz) && !P.boxHit(this.pworld, nx, fy + 1.4, nz)) {
               st.x = nx; st.y = fy; st.z = nz; st.vx = st.vy = st.vz = 0;
               return true;
             }
@@ -1620,13 +1696,13 @@
     spawnSurvivalEnemies(wave) {
       const count = this.survivalWaveCount(wave);
       const arena = this.arena || VOX.Arenas.survival;
-      this.botBuildBudget = Math.min(24, 8 + count * 2);
       for (let i = 0; i < count; i++) {
         const id = 'sw' + wave + '_' + i;
         const old = this.remotes.get(id);
         if (old && old.rig) { try { this.scene.remove(old.rig.root); } catch (e) {} }
         if (old && old.rope) { try { this.scene.remove(old.rope); old.rope.geometry.dispose(); old.rope.material.dispose(); } catch (e) {} }
         const spawn = this.findSurvivalSpawn(arena, i);
+        if (!spawn) continue;
         const p = {
           id: id, name: 'Wave Bot ' + (i + 1), bot: true,
           skin: BOT_SKINS[(wave + i) % BOT_SKINS.length],
@@ -1636,7 +1712,9 @@
         const entry = this.makeRemote(p, spawn);
         entry.bot = true;
         entry.waveEnemy = true;
-        entry.spawnDelay = 1.15 + (i % 4) * 0.18;
+        entry.spawnPos = { x: spawn.x, y: spawn.y, z: spawn.z };
+        entry.lastSafe = { x: spawn.x, y: spawn.y, z: spawn.z };
+        entry.spawnDelay = 0.9 + i * 0.28;
         entry.weapon = ['sword', 'spear', 'bow', 'grapple'][(wave + i) % 4];
         entry.maxHp = C.MAX_HP + Math.max(0, wave - 1) * SURVIVAL_BOT_HP_STEP;
         entry.hp = entry.maxHp;
@@ -1646,28 +1724,69 @@
       this.botNav = null;
     },
 
+    downedBodyPos(e) {
+      if (!e) return null;
+      if (e.deathPos) return e.deathPos;
+      return { x: e.st.x, y: e.st.y, z: e.st.z };
+    },
+
+    spawnDownedBody(id, pos, color) {
+      if (!pos) return;
+      if (!this.downedBodies) this.downedBodies = {};
+      if (this.downedBodies[id]) return;
+      const geo = new THREE.BoxGeometry(0.78, 0.2, 1.7);
+      const mat = new THREE.MeshLambertMaterial({ color: color || '#e9eff7' });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(pos.x, pos.y + 0.12, pos.z);
+      mesh.rotation.y = 0.35;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      this.scene.add(mesh);
+      this.downedBodies[id] = mesh;
+    },
+
+    removeDownedBody(id) {
+      if (!this.downedBodies) return;
+      const mesh = this.downedBodies[id];
+      if (!mesh) return;
+      this.scene.remove(mesh);
+      if (mesh.geometry) mesh.geometry.dispose();
+      if (mesh.material) mesh.material.dispose();
+      delete this.downedBodies[id];
+    },
+
+    clearDownedBodies() {
+      if (!this.downedBodies) return;
+      Object.keys(this.downedBodies).forEach((id) => this.removeDownedBody(id));
+    },
+
     checkSurvivalRevives(dt) {
-      if (this.mode !== 'survival' || !this.me || this.me.dead) return;
+      if (this.mode !== 'survival' || !this.me) return;
       const me = this.me;
-      const check = (target, id, name) => {
+      const tryRevive = (target, id) => {
         if (!target || !target.downed) return;
-        const pos = target.deathPos;
+        const pos = this.downedBodyPos(target);
         if (!pos) return;
         const d = Math.hypot(me.st.x - pos.x, me.st.z - pos.z);
-        if (d < 2.2 && Math.abs(me.st.y - pos.y) < 2.5) {
-          target.reviveT = (target.reviveT || 0) + dt;
-          if (target.reviveT >= 2.5) {
-            this.reviveSurvivalPlayer(id);
-          } else if (Math.floor(target.reviveT * 10) % 10 === 0) {
-            // quiet progress
-          }
-        } else {
-          target.reviveT = Math.max(0, (target.reviveT || 0) - dt * 2);
+        if (d < 1.9 && Math.abs(me.st.y - pos.y) < 2.6) {
+          this.reviveSurvivalPlayer(id);
         }
       };
       for (const [id, e] of this.remotes.entries()) {
         if (e.bot || !e.downed) continue;
-        check(e, id, e.name);
+        tryRevive(e, id);
+      }
+      if (this.me.downed) {
+        for (const [id, e] of this.remotes.entries()) {
+          if (e.bot || e.dead) continue;
+          const pos = this.downedBodyPos(this.me);
+          if (!pos) return;
+          const d = Math.hypot(e.st.x - pos.x, e.st.z - pos.z);
+          if (d < 1.9 && Math.abs(e.st.y - pos.y) < 2.6) {
+            this.reviveSurvivalPlayer(this.myId);
+            break;
+          }
+        }
       }
     },
 
@@ -1680,6 +1799,7 @@
         if (me.deathPos) { me.st.x = me.deathPos.x; me.st.y = me.deathPos.y + 0.05; me.st.z = me.deathPos.z; me.st.vx = me.st.vy = me.st.vz = 0; }
         if (this.localRig) this.localRig.root.visible = this.thirdPerson;
         if (this.survival && this.survival.downed) delete this.survival.downed[id];
+        this.removeDownedBody(id);
         VOX.UI.toast('Revived!', '#8be02a');
         VOX.Audio.play('respawn');
         return;
@@ -1690,6 +1810,7 @@
       if (e.deathPos) { e.st.x = e.deathPos.x; e.st.y = e.deathPos.y + 0.05; e.st.z = e.deathPos.z; e.st.vx = e.st.vy = e.st.vz = 0; e.cur.x = e.st.x; e.cur.y = e.st.y; e.cur.z = e.st.z; e.target.x = e.st.x; e.target.y = e.st.y; e.target.z = e.st.z; }
       if (e.rig) e.rig.root.visible = true;
       if (this.survival && this.survival.downed) delete this.survival.downed[id];
+      this.removeDownedBody(id);
       VOX.UI.toast('Revived ' + e.name, '#8be02a');
       VOX.Audio.play('respawn');
     },
@@ -1773,6 +1894,10 @@
     },
 
     botPickTarget(bot) {
+      if (this.isSurvival() && bot && bot.bot) {
+        const me = this.me;
+        if (me && !me.finished && (!me.dead || me.downed)) return me;
+      }
       let best = null, bestScore = 1e9;
       if (this.isSurvival() && bot && bot.bot) {
         const alerted = this.botAlertEntity(bot);
@@ -1801,6 +1926,7 @@
       for (let i = 0; i < world.length; i++) {
         const b = world[i];
         const th = b.th || 1;
+        if (b.mover) continue;
         if (!(th > 0) || !(b.w > 0) || !(b.d > 0)) continue;
         const x0 = b.x - b.w / 2, x1 = b.x + b.w / 2;
         const z0 = b.z - b.d / 2, z1 = b.z + b.d / 2;
@@ -1819,14 +1945,15 @@
       this.botNav = { cells: cells };
     },
 
-    botCellFloor(cx, cz, fromY) {
+    botCellFloor(cx, cz, fromY, drop) {
       if (!this.botNav) this.botBuildNav();
       const tops = this.botNav.cells.get(cx + ',' + cz);
       if (!tops) return null;
+      const down = drop || 2.6;
       let best = null;
       for (let i = 0; i < tops.length; i++) {
         const top = tops[i];
-        if (top <= fromY + 1.06 && top >= fromY - 2.6 && (best === null || top > best)) best = top;
+        if (top <= fromY + 1.06 && top >= fromY - down && (best === null || top > best)) best = top;
       }
       return best;
     },
@@ -1852,7 +1979,7 @@
       seen.set(sx + ',' + sz + ',' + Math.round(sy * 4), 0);
       const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
       let best = start, bestH = start.f, goal = null;
-      for (let iter = 0; iter < 560 && open.length; iter++) {
+      for (let iter = 0; iter < 900 && open.length; iter++) {
         let oi = 0;
         for (let i = 1; i < open.length; i++) if (open[i].f < open[oi].f) oi = i;
         const cur = open.splice(oi, 1)[0];
@@ -1866,7 +1993,7 @@
         }
         for (let d = 0; d < dirs.length; d++) {
           const nx = cur.x + dirs[d][0], nz = cur.z + dirs[d][1];
-          if (Math.abs(nx) > 72 || Math.abs(nz) > 72) continue;
+          if (Math.abs(nx) > 200 || Math.abs(nz) > 200) continue;
           const floor = this.botCellFloor(nx, nz, cur.y);
           if (floor === null) continue;
           if (floor - cur.y > 1.06 || floor - cur.y < -2.6) continue;
@@ -1906,8 +2033,9 @@
       const reach = distance || 1.05;
       const cx = Math.floor(st.x + (ux / len) * reach);
       const cz = Math.floor(st.z + (uz / len) * reach);
-      const floor = this.botCellFloor(cx, cz, st.y);
-      if (floor === null || floor > st.y + 1.06 || floor < st.y - 2.4) return false;
+      const drop = st.ground ? 2.4 : 4.8;
+      const floor = this.botCellFloor(cx, cz, st.y, drop);
+      if (floor === null || floor > st.y + 1.06 || floor < st.y - drop) return false;
       return this.botCellOpen(cx, cz, floor);
     },
 
@@ -1923,16 +2051,31 @@
     botVoidAhead(bot, ux, uz) {
       const st = bot.st;
       const len = Math.hypot(ux, uz) || 1;
+      const drop = st.ground ? 2.4 : 4.8;
       for (let r = 0.9; r <= 2.4; r += 0.5) {
-        const floor = this.botCellFloor(Math.floor(st.x + (ux / len) * r), Math.floor(st.z + (uz / len) * r), st.y);
-        if (floor !== null && floor >= st.y - 2.4 && floor <= st.y + 1.2) return false;
+        const floor = this.botCellFloor(Math.floor(st.x + (ux / len) * r), Math.floor(st.z + (uz / len) * r), st.y, drop);
+        if (floor !== null && floor >= st.y - drop && floor <= st.y + 1.2) return false;
       }
       return true;
     },
 
+    botJumpLands(bot, ux, uz) {
+      const st = bot.st;
+      const len = Math.hypot(ux, uz) || 1;
+      const drop = st.ground ? 2.3 : 4.8;
+      for (let r = 0.95; r <= 3.2; r += 0.45) {
+        const cx = Math.floor(st.x + (ux / len) * r);
+        const cz = Math.floor(st.z + (uz / len) * r);
+        const floor = this.botCellFloor(cx, cz, st.y, drop);
+        if (floor === null) continue;
+        if (floor < st.y - drop || floor > st.y + 1.15) continue;
+        return this.botCellOpen(cx, cz, floor);
+      }
+      return false;
+    },
+
     botCanPlace() {
-      if (!this.allowBuild || this.mode === 'survival') return false;
-      return true;
+      return !!this.allowBuild;
     },
 
     botHasBlockSupport(cx, top, cz) {
@@ -1946,7 +2089,7 @@
     },
 
     botPlace(bot, ux, uz, cover) {
-      if (!this.botCanPlace() || bot.cd.build > 0) return false;
+      if (!this.botCanPlace() || bot.cd.build > 0 || !bot.st.ground) return false;
       bot.cd.build = 0.55;
       const st = bot.st;
       const len = Math.hypot(ux, uz) || 1;
@@ -1970,7 +2113,7 @@
     },
 
     botBuildToward(bot, target) {
-      if (!this.isSurvival() || !bot || !target || bot.cd.build > 0) return false;
+      if (!this.isSurvival() || !bot || !target || bot.cd.build > 0 || !bot.st.ground) return false;
       const st = bot.st;
       const dx = target.st.x - st.x, dz = target.st.z - st.z;
       const len = Math.hypot(dx, dz) || 1;
@@ -1986,16 +2129,17 @@
       if (!P.canPlaceBlock(this.pworld, cell, players)) return false;
       const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
       this.addBlockObject(b);
-      bot.cd.build = 0.42;
+      bot.cd.build = 0.25;
       VOX.Audio.play('place', 'bot');
       this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 5, 2);
       return true;
     },
 
-    botBridgeToward(bot, target) {
-      if (!this.isSurvival() || !bot || !target || bot.cd.build > 0) return false;
+    botBridgeToward(bot, target, dirX, dirZ) {
+      if (!this.isSurvival() || !bot || !target || bot.cd.build > 0 || !bot.st.ground) return false;
       const st = bot.st;
-      const dx = target.st.x - st.x, dz = target.st.z - st.z;
+      const dx = dirX !== undefined ? dirX : target.st.x - st.x;
+      const dz = dirZ !== undefined ? dirZ : target.st.z - st.z;
       const len = Math.hypot(dx, dz) || 1;
       const ux = dx / len, uz = dz / len;
       const players = [];
@@ -2012,7 +2156,7 @@
         if (!P.canPlaceBlock(this.pworld, cell, players)) continue;
         const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
         this.addBlockObject(b);
-        bot.cd.build = 0.35;
+        bot.cd.build = 0.18;
         VOX.Audio.play('place', 'bot');
         this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 5, 2);
         return true;
@@ -2080,6 +2224,7 @@
       target.st.vy = 0.135 * kbMult;
       target.lastAttacker = byId;
       target.lastWeapon = w ? w.id : 'sword';
+      target.lastHitAt = performance.now();
       this.noteBotAlert(target, byId, byEnt, !!w && w.id === 'bow');
       target.hitFlash = 12;
       this.world.spark(target.st.x, target.st.y + 1.1, target.st.z, crit ? 0xffd23f : 0xff5c5c, crit ? 12 : 7, 3);
@@ -2111,7 +2256,7 @@
     },
 
     botAttack(bot, target, dist, clear) {
-      if (!clear || bot.block) return false;
+      if (!clear || bot.block || target.downed) return false;
       const aim = Math.atan2(-(target.st.x - bot.st.x), -(target.st.z - bot.st.z));
       if (Math.abs(angleTo(bot.yaw, aim)) > 0.72) return false;
       const cd = bot.cd;
@@ -2186,22 +2331,22 @@
     },
 
     botGrapple(bot, target, dist, clear) {
-      if (bot.cd.grapple > 0 || dist < 12 || dist > 22 || clear) return false;
+      if (bot.cd.grapple > 0 || dist < 8 || dist > 15 || clear) return false;
       const st = bot.st;
       const eye = C.eye(st, false);
       const dx = target.st.x - st.x, dz = target.st.z - st.z;
       const len = Math.hypot(dx, dz) || 1;
       const dir = { x: dx / len, y: 0.12, z: dz / len };
-      const hit = P.raycastWorld(this.pworld, eye, dir, 18, { includeWalls: true });
+      const hit = P.raycastWorld(this.pworld, eye, dir, 13, { includeWalls: true });
       if (!hit) return false;
       const px = eye.x + dir.x * Math.max(0.4, hit.t - 0.1);
       const py = eye.y + dir.y * Math.max(0.4, hit.t - 0.1);
       const pz = eye.z + dir.z * Math.max(0.4, hit.t - 0.1);
       st.grapple = { x: px, y: py, z: pz };
-      st.vx += dir.x * 0.11;
-      st.vy += 0.05;
-      st.vz += dir.z * 0.11;
-      bot.cd.grapple = 5.5;
+      st.vx += dir.x * 0.1;
+      st.vy += 0.045;
+      st.vz += dir.z * 0.1;
+      bot.cd.grapple = 7;
       if (this.grappleRope) this.grappleRope.visible = true;
       VOX.Audio.play('grapple', 'bot');
       this.world.spark(px, py, pz, 0x35e0e8, 7, 2.5);
@@ -2263,8 +2408,9 @@
 
     botHuntGoal(bot, target) {
       if (!this.isSurvival() || !bot || !bot.bot) return null;
+      const intel = this.survivalIntel();
+      if (intel && intel.target) return { x: intel.target.x, y: intel.target.y, z: intel.target.z };
       if (target && target.st) return { x: target.st.x, y: target.st.y, z: target.st.z };
-      if (this.me && !this.me.dead && !this.me.finished && !this.me.downed) return { x: this.me.st.x, y: this.me.st.y, z: this.me.st.z };
       const alert = bot.alert && bot.alert.until > performance.now() ? bot.alert : null;
       if (alert) return { x: alert.x, y: alert.y, z: alert.z };
       return null;
@@ -2293,40 +2439,54 @@
     botTowerUp(bot, goal) {
       if (!this.isSurvival() || !bot || !bot.bot || !goal || bot.cd.tower > 0) return false;
       const st = bot.st;
-      if (goal.y - st.y < 1.2 || goal.y - st.y > 80) return false;
+      if (goal.y - st.y < 1.2 || goal.y - st.y > 400) return false;
       if (Math.hypot(goal.x - st.x, goal.z - st.z) > 4.5) return false;
       if (st.ground || st.y < 1.05) return false;
-      const cell = [Math.floor(st.x), Math.floor(st.y) - 1, Math.floor(st.z)];
+      const cx = Math.floor(st.x), cz = Math.floor(st.z);
+      let baseTop = null;
+      const blocks = this.pworld || [];
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        const th = b.th === undefined ? 1 : b.th;
+        if (cx + 0.5 <= b.x - b.w / 2 || cx + 0.5 >= b.x + b.w / 2) continue;
+        if (cz + 0.5 <= b.z - b.d / 2 || cz + 0.5 >= b.z + b.d / 2) continue;
+        if (b.y <= st.y + 0.06 && (baseTop === null || b.y > baseTop)) baseTop = b.y;
+      }
+      if (baseTop === null) baseTop = this.botCellFloor(cx, cz, st.y);
+      if (baseTop === null || baseTop >= goal.y) return false;
+      const top = baseTop + 1;
+      if (top > st.y + 0.02) return false;
+      const cell = [cx, top - 1, cz];
       if (cell[1] < 0) return false;
       const players = [];
       if (this.me && !this.me.dead) players.push(this.me.st);
       for (let i = 0; i < this.bots.length; i++) if (!this.bots[i].dead) players.push(this.bots[i].st);
-      if (!this.botHasBlockSupport(cell[0], cell[1] + 1, cell[2])) return false;
+      if (!this.botHasBlockSupport(cx, top, cz)) return false;
       if (!P.canPlaceBlock(this.pworld, cell, players)) return false;
-      const b = { x: cell[0] + 0.5, y: cell[1] + 1, z: cell[2] + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
+      const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
       this.addBlockObject(b);
-      VOX.Audio.play('place');
+      VOX.Audio.play('place', 'bot');
       this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 4, 1.5);
-      bot.cd.tower = 0.22;
+      bot.cd.tower = 0.12;
       this.botNav = null;
       return true;
     },
 
     botGrappleTo(bot, goal, dist) {
-      if (!this.isSurvival() || !bot || !bot.bot || !goal || bot.cd.grapple > 0 || dist < 10 || dist > 24) return false;
+      if (!this.isSurvival() || !bot || !bot.bot || !goal || bot.cd.grapple > 0 || dist < 7 || dist > 16) return false;
       const st = bot.st;
       const eye = C.eye(st, false);
       const dx = goal.x - eye.x, dy = goal.y + 0.4 - eye.y, dz = goal.z - eye.z;
       const len = Math.hypot(dx, dy, dz) || 1;
       const dir = { x: dx / len, y: dy / len, z: dz / len };
-      const hit = P.raycastWorld(this.pworld, eye, dir, 22, { includeWalls: true });
-      if (!hit || hit.t < 2.5 || !hit.box || hit.box.t === 'wall') return false;
+      const hit = P.raycastWorld(this.pworld, eye, dir, 15, { includeWalls: true });
+      if (!hit || hit.t < 2.2 || !hit.box || hit.box.t === 'wall') return false;
       const t = Math.max(0.6, hit.t - 0.12);
       st.grapple = { x: eye.x + dir.x * t, y: eye.y + dir.y * t, z: eye.z + dir.z * t };
-      st.vx += dir.x * 0.14;
-      st.vy += Math.max(0.04, dir.y * 0.12);
-      st.vz += dir.z * 0.14;
-      bot.cd.grapple = 6;
+      st.vx += dir.x * 0.12;
+      st.vy += Math.max(0.04, dir.y * 0.1);
+      st.vz += dir.z * 0.12;
+      bot.cd.grapple = 7.5;
       this.ensureBotRope(bot).visible = true;
       VOX.Audio.play('grapple', 'bot');
       this.world.spark(st.grapple.x, st.grapple.y, st.grapple.z, 0x35e0e8, 6, 2.4);
@@ -2336,6 +2496,7 @@
     tickBot(bot, dt) {
       const st = bot.st;
       if (!bot || bot.dead || this.state !== 'playing') return;
+      if (bot.hp <= 0) { this.onBotDeath(bot, bot.lastAttacker || null); return; }
       C.tickStatus(bot);
       for (const k in bot.cd) bot.cd[k] = Math.max(0, bot.cd[k] - dt);
       if (bot.hookTtl > 0) {
@@ -2371,8 +2532,12 @@
       if (bot.spawnDelay > 0) {
         bot.spawnDelay = Math.max(0, bot.spawnDelay - dt);
         bot.block = false;
-        const evSpawn = P.tick(st, { yaw: bot.yaw, slow: 1 }, this.pworld, this.voidY);
-        if (evSpawn.fell || st.y < (this.basinY || this.voidY + 2)) this.onBotDeath(bot, bot.lastAttacker || null);
+        const sp = bot.spawnPos;
+        if (sp) {
+          st.x = sp.x; st.z = sp.z;
+          if (!isFinite(st.y) || st.y < sp.y - 2 || st.y < (this.basinY || this.voidY + 2)) st.y = sp.y;
+        }
+        st.vx = st.vy = st.vz = 0;
         bot.target.x = st.x; bot.target.y = st.y; bot.target.z = st.z;
         bot.cur.x = st.x; bot.cur.y = st.y; bot.cur.z = st.z;
         bot.targetYaw = bot.yaw;
@@ -2385,12 +2550,14 @@
 
       const target = this.botPickTarget(bot);
       const intel = this.survivalIntel();
-      if (intel && target && target.st) intel.target = { x: target.st.x, y: target.st.y, z: target.st.z, at: performance.now() };
       if (intel && this.isSurvival() && Math.hypot(st.x - (intel.target ? intel.target.x : st.x), st.z - (intel.target ? intel.target.z : st.z)) < 4.5) {
         intel.anchor = { x: st.x, y: st.y, z: st.z, at: performance.now(), id: bot.id };
       }
       const role = this.survivalRole(bot);
       bot.ai.role = role;
+      const pressers = this.survivalPressers(intel);
+      const presser = !pressers || pressers.has(bot.id);
+      bot.ai.presser = presser;
       if (!target) {
         const ev0 = P.tick(st, { yaw: bot.yaw, slow: 1 }, this.pworld, this.voidY);
         if (ev0.fell || st.y < (this.basinY || this.voidY + 2)) this.onBotDeath(bot, bot.lastAttacker || null);
@@ -2409,12 +2576,13 @@
       const aimYaw = Math.atan2(-dx, -dz);
       const clear = this.botLineClear(st, target.st);
       const lowHp = bot.hp <= 6;
-      const needPath = !clear || Math.abs(dy) > 1.1;
       const verticalGoal = this.isSurvival() && !!huntGoal && huntGoal.y - st.y > 1.5;
-      const towerMode = this.isSurvival() && verticalGoal && dist < 6.5;
-      const forceAdvance = this.isSurvival() && !towerMode && (!clear || verticalGoal);
+      const towerMode = this.isSurvival() && verticalGoal && dist < 6.5 && presser;
+      const ringMode = this.isSurvival() && !presser && !towerMode;
+      const forceAdvance = this.isSurvival() && !towerMode && !ringMode && (!clear || verticalGoal);
+      const needPath = !ringMode && (!clear || Math.abs(dy) > 1.1);
       const known = this.isSurvival() ? huntGoal : null;
-      const useSearch = this.isSurvival() && !known && !towerMode && !forceAdvance &&
+      const useSearch = !ringMode && this.isSurvival() && !known && !towerMode && !forceAdvance &&
         (!clear || verticalGoal || dist > SURVIVAL_BOT_BOW_RANGE * 1.2);
       let searchGoal = null;
       if (useSearch && !ai.path.length) searchGoal = this.botSearchGoal(bot, huntGoal || target.st, dt);
@@ -2435,12 +2603,15 @@
         }
       }
 
-      const next = ai.path[0] || null;
-      const movePoint = next || searchGoal;
+      const next = ringMode ? null : (ai.path[0] || null);
+      const ringGoal = ringMode ? this.botRingGoal(bot, target.st) : null;
+      const movePoint = ringMode ? ringGoal : (next || searchGoal);
       const moveDist = movePoint ? Math.hypot(movePoint.x - st.x, movePoint.z - st.z) : dist;
       let moveYaw = aimYaw;
       if (forceAdvance) {
         moveYaw = aimYaw;
+      } else if (ringMode) {
+        if (moveDist > 2.0) moveYaw = Math.atan2(-(movePoint.x - st.x), -(movePoint.z - st.z));
       } else if (!towerMode && movePoint && moveDist > 0.55) {
         moveYaw = Math.atan2(-(movePoint.x - st.x), -(movePoint.z - st.z));
       }
@@ -2482,11 +2653,17 @@
       const highUp = this.isSurvival() && st.y > (this.basinY || (this.voidY + 8)) + 10;
       if (towerMode) {
         if (st.grapple) st.grapple = null;
-        const under = Math.hypot(huntGoal.x - st.x, huntGoal.z - st.z) < 1.8;
-        if (under) {
+        const dxh = huntGoal.x - st.x, dzh = huntGoal.z - st.z;
+        const under = Math.hypot(dxh, dzh) < 1.8;
+        const rise = huntGoal.y - st.y;
+        if (under && rise > 1.2) {
           f = b = l = r = false;
-          if (st.ground) wantJump = true;
-          if (!st.ground) this.botTowerUp(bot, huntGoal);
+          if (st.ground) {
+            wantJump = true;
+            if (P.boxHit(this.pworld, st.x, st.y + 1.8, st.z)) this.botTryBreakBlock(bot, target, 7);
+          } else this.botTowerUp(bot, huntGoal);
+        } else if (under && Math.hypot(dxh, dzh) < 1.55) {
+          f = b = l = r = false;
         } else {
           const voidAhead = this.botVoidAhead(bot, fx, fz);
           if (!voidAhead && this.botSafeStep(bot, fx, fz, 0.95)) f = true;
@@ -2494,12 +2671,24 @@
           else if (this.botGrappleTo(bot, huntGoal, dist)) f = true;
           else if (this.botSafeStep(bot, rx, rz, 0.9)) r = true;
           else if (this.botSafeStep(bot, -rx, -rz, 0.9)) l = true;
-          if (st.ground && !voidAhead) wantJump = true;
+          if (rise > 1.2 && dist < 4.5) {
+            if (st.ground) wantJump = true;
+            else this.botTowerUp(bot, huntGoal);
+          } else if (st.ground && !voidAhead && rise > 1.2 && this.botJumpLands(bot, fx, fz)) wantJump = true;
         }
       } else {
-        if (verticalGoal && dist > 4 && !st.grapple) this.botGrappleTo(bot, huntGoal, dist);
+        if (!ringMode && verticalGoal && dist > 4 && !st.grapple) this.botGrappleTo(bot, huntGoal, dist);
 
-        if (lowHp && dist < 8 && !verticalGoal) {
+        if (ringMode) {
+          if (moveDist > 2.0) {
+            const voidAhead = this.botVoidAhead(bot, fx, fz);
+            if (!voidAhead && this.botSafeStep(bot, fx, fz, 1.45)) f = true;
+            else if (this.botSafeStep(bot, rx, rz, 0.95)) r = true;
+            else if (this.botSafeStep(bot, -rx, -rz, 0.95)) l = true;
+          } else if (ai.strafe > 0 && this.botSafeStep(bot, rx, rz, 0.95)) r = true;
+          else if (this.botSafeStep(bot, -rx, -rz, 0.95)) l = true;
+          else if (dist < 5 && this.botSafeStep(bot, -fx, -fz, 0.95)) b = true;
+        } else if (lowHp && dist < 8 && !verticalGoal) {
           if (this.botSafeStep(bot, -fx, -fz, 0.9)) b = true;
           else orbit();
         } else if (next && moveDist > 0.55) {
@@ -2512,9 +2701,10 @@
             f = false;
           } else {
             f = true;
-            if (next.jump && st.ground) wantJump = true;
+            const lands = this.botJumpLands(bot, fx, fz);
+            if (next.jump && st.ground && lands) wantJump = true;
             const floor = this.botCellFloor(Math.floor(next.x), Math.floor(next.z), st.y);
-            if (floor !== null && floor > st.y + 0.3 && st.ground) wantJump = true;
+            if (floor !== null && floor > st.y + 0.3 && st.ground && lands) wantJump = true;
           }
         } else if (searchGoal && moveDist > 2.7) {
           if (!this.botVoidAhead(bot, fx, fz)) f = true;
@@ -2524,7 +2714,7 @@
           if (!voidAhead && this.botSafeStep(bot, fx, fz, 0.95)) {
             f = true;
             const ahead = this.botAheadFloor(bot, fx, fz, 0.95);
-            if (st.ground && ahead !== null && ahead > st.y + 0.35) wantJump = true;
+            if (st.ground && ahead !== null && ahead > st.y + 0.35 && this.botJumpLands(bot, fx, fz)) wantJump = true;
           } else if (this.mode === 'survival' && this.botTryBreakBlock(bot, target)) {
             f = true;
           } else if (voidAhead && this.isSurvival() && (this.botGrappleTo(bot, huntGoal, dist) || this.botGrapple(bot, target, dist, false))) {
@@ -2532,7 +2722,7 @@
           } else if (!bridgeAhead()) {
             if (this.botSafeStep(bot, rx, rz, 0.9)) r = true;
             else if (this.botSafeStep(bot, -rx, -rz, 0.9)) l = true;
-            else if (st.ground && !voidAhead) wantJump = true;
+            else if (st.ground && !voidAhead && this.botJumpLands(bot, fx, fz)) wantJump = true;
           }
         } else if (moveDist < 1.45 || (role === 'support' && !verticalGoal && dist < 7)) {
           if (this.botSafeStep(bot, -fx, -fz, 0.9)) b = true;
@@ -2544,7 +2734,10 @@
         const under = Math.hypot(huntGoal.x - st.x, huntGoal.z - st.z) < 2.2;
         if (verticalGoal && under) {
           f = b = l = r = false;
-          if (st.ground) wantJump = true;
+          if (st.ground) {
+            wantJump = true;
+            if (P.boxHit(this.pworld, st.x, st.y + 1.8, st.z)) this.botTryBreakBlock(bot, target, 7);
+          }
           if (!st.ground) this.botTowerUp(bot, huntGoal);
         } else if (highUp && voidAhead) {
           if (this.botBridgeToward(bot, target)) { f = true; }
@@ -2565,7 +2758,7 @@
         else if (!voidAhead && this.botBuildToward(bot, target)) f = true;
         else if (this.botSafeStep(bot, rx, rz, 0.9)) r = true;
         else if (this.botSafeStep(bot, -rx, -rz, 0.9)) l = true;
-        else if (st.ground && !voidAhead) wantJump = true;
+        else if (st.ground && !voidAhead && this.botJumpLands(bot, fx, fz)) wantJump = true;
       } else if (!this.isSurvival() && dist < 3.6 && clear && !lowHp && !searchGoal) {
         orbit();
         if (dist > 2.15) f = true;
@@ -2578,11 +2771,11 @@
             ai.blockT = 0.32;
             bot.cd.block = 1.4;
             bot.block = true;
-          } else wantJump = true;
+          } else if (this.botJumpLands(bot, fx, fz)) wantJump = true;
         }
 
-        if (!highUp && st.ground && dy > 0.8 && dist < 5 && this.botSafeStep(bot, fx, fz, 1.0)) wantJump = true;
-        if (!highUp && !st.ground && st.vy < 0 && dy > 0.5 && st.airJumps > 0 && ai.dodgeCD <= 0) {
+        if (!highUp && st.ground && dy > 0.8 && dist < 5 && this.botSafeStep(bot, fx, fz, 1.0) && this.botJumpLands(bot, fx, fz)) wantJump = true;
+        if (!highUp && !st.ground && st.vy < 0 && dy > 0.5 && st.airJumps > 0 && ai.dodgeCD <= 0 && !this.botVoidAhead(bot, fx, fz)) {
           wantJump = true;
           ai.dodgeCD = 0.8;
         }
@@ -2619,11 +2812,11 @@
           ai.forcePath = true;
           ai.pathT = 0;
           ai.strafe *= -1;
-          if (st.ground && !this.botVoidAhead(bot, fx, fz)) wantJump = true;
+          if (!ringMode && st.ground && !this.botVoidAhead(bot, fx, fz) && this.botJumpLands(bot, fx, fz)) wantJump = true;
           if (ai.stuckN >= 2) {
             if (this.isSurvival()) {
               this.botTryBreakBlock(bot, target);
-              if (this.botVoidAhead(bot, fx, fz)) this.botGrappleTo(bot, huntGoal, dist);
+              if (!ringMode && this.botVoidAhead(bot, fx, fz)) this.botGrappleTo(bot, huntGoal, dist);
             } else this.botPlace(bot, dx, dz, false);
             ai.searchGoal = null;
             ai.searchT = 0;
@@ -2635,11 +2828,26 @@
         ai.stuckT = 0;
       }
 
+      if (ringMode) wantJump = false;
       if (this.isSurvival()) {
         const vFwd = this.botVoidAhead(bot, fx, fz);
         if (f && vFwd) f = false;
-        if (wantJump && vFwd && !towerMode) wantJump = false;
         if (f && !this.botSafeStep(bot, fx, fz, 0.95) && !towerMode) f = false;
+        if (wantJump && !this.botJumpLands(bot, fx, fz) && !(towerMode && !f && !b && !l && !r)) wantJump = false;
+        if (b && !this.botSafeStep(bot, -fx, -fz, 0.95)) b = false;
+        if (r && !this.botSafeStep(bot, rx, rz, 0.95)) r = false;
+        if (l && !this.botSafeStep(bot, -rx, -rz, 0.95)) l = false;
+      }
+      const bridgeWalk = this.isSurvival() && ((st.on && st.on.placed) || this.botVoidAhead(bot, fx, fz));
+      if (this.isSurvival() && st.ground) {
+        let vlen = Math.hypot(st.vx, st.vz);
+        if (vlen > 0.04 && !this.botSafeStep(bot, st.vx, st.vz, 1.3)) {
+          st.vx *= 0.12; st.vz *= 0.12; vlen = Math.hypot(st.vx, st.vz);
+        }
+        if (bridgeWalk && vlen > 0.06) {
+          const k = 0.06 / vlen;
+          st.vx *= k; st.vz *= k;
+        }
       }
       if (wantJump) ai.jumpHold = 0.18;
       else ai.jumpHold = Math.max(0, ai.jumpHold - dt);
@@ -2647,17 +2855,66 @@
       const inp = {
         f: f, b: b, l: l, r: r,
         jumpPressed: wantJump && (!towerMode || st.ground),
-        jump: ai.jumpHold > 0 && !towerMode, sneak: false,
-        sprintKey: moveDist > 4.2 && !lowHp && !bot.block,
-        yaw: bot.yaw, slow: 1,
+        jump: ai.jumpHold > 0, sneak: false,
+        sprintKey: moveDist > 4.2 && !lowHp && !bot.block && !bridgeWalk,
+        yaw: bot.yaw, slow: bridgeWalk ? 0.42 : 1,
       };
       const ev = P.tick(st, inp, this.pworld, this.voidY);
       if (st.on && st.on.mover) {
         st.x += st.on._dx || 0; st.y += st.on._dy || 0; st.z += st.on._dz || 0;
       }
+      if (this.isSurvival() && st.ground) {
+        const gf = this.botCellFloor(Math.floor(st.x), Math.floor(st.z), st.y, 1.4);
+        if (gf !== null && Math.abs(gf - st.y) < 0.5) {
+          if (st.on && st.on.placed) {
+            bot.solidT = 0;
+          } else {
+            bot.lastSafe = { x: st.x, y: st.y, z: st.z };
+            bot.solidT = (bot.solidT || 0) + dt;
+            if (bot.solidT > 3) { bot.fallN = 0; bot.fallFirst = 0; }
+          }
+        }
+      }
       if (ev.fell || st.y < (this.basinY || this.voidY + 2)) {
-        this.onBotDeath(bot, bot.lastAttacker || null);
-        return;
+        const now = performance.now();
+        if (this.isSurvival() && bot.lastSafe && now - (bot.lastHitAt || 0) > 1800 &&
+            bot.lastSafe.y > (this.voidY || -20) + 1.5) {
+          if (!bot.fallFirst) bot.fallFirst = now;
+          bot.fallN = (bot.fallN || 0) + 1;
+          let safe = null;
+          if (bot.fallN >= 2 && now - bot.fallFirst < 8000 && bot.ai && bot.ai.presser &&
+              target && target.st && target !== bot && !target.downed) {
+            for (let r = 2.2; r <= 4.2 && !safe; r += 1.0) {
+              for (let a = 0; a < 8 && !safe; a++) {
+                const ang = a * Math.PI / 4;
+                const px = target.st.x + Math.cos(ang) * r;
+                const pz = target.st.z + Math.sin(ang) * r;
+                const spot = this.findSolidSpawnNear(px, pz, bot.yaw);
+                if (spot && Math.hypot(spot.x - target.st.x, spot.z - target.st.z) > 1.4) safe = spot;
+              }
+            }
+          }
+          if (!safe) {
+            safe = bot.lastSafe;
+            const gf = this.botCellFloor(Math.floor(safe.x), Math.floor(safe.z), safe.y + 0.8, 5.5);
+            if (gf !== null && !P.boxHit(this.pworld, safe.x, gf + 0.04, safe.z) &&
+                !P.boxHit(this.pworld, safe.x, gf + 1.6, safe.z)) {
+              safe = { x: safe.x, y: gf + 0.02, z: safe.z };
+            } else {
+              const alt = this.findSolidSpawnNear(safe.x, safe.z, bot.yaw);
+              if (alt) safe = alt;
+            }
+          }
+          st.x = safe.x; st.y = safe.y + 0.05; st.z = safe.z;
+          st.vx = st.vy = st.vz = 0; st.grapple = null; st.on = null;
+          bot.ai.stuckN = 0; bot.ai.path.length = 0; bot.ai.pathT = 0;
+          bot.ai.jumpHold = 0; bot.ai.searchGoal = null; bot.ai.searchT = 0;
+          if (!safe.placed) bot.lastSafe = { x: safe.x, y: safe.y, z: safe.z };
+          this.world.spark(st.x, st.y + 1, st.z, 0x8be02a, 10, 2.5);
+        } else {
+          this.onBotDeath(bot, bot.lastAttacker || null);
+          return;
+        }
       }
       bot.target.x = st.x; bot.target.y = st.y; bot.target.z = st.z;
       bot.cur.x = st.x; bot.cur.y = st.y; bot.cur.z = st.z;
@@ -3134,6 +3391,7 @@
       this.cleanupMatch();
       this.matchConfig = config;
       this.mode = config.mode;
+      this.downedBodies = {};
       VOX.Audio.suppressNonLocal = this.isSurvival();
       this.ffaTime = config.ffaTime === 600 ? 600 : (config.ffaTime || 300);
       this.scoresVisible = false;
@@ -4126,12 +4384,22 @@
       if (!e) return;
       if (msg.dead !== undefined) e.dead = !!msg.dead;
       if (msg.downed !== undefined) {
+        const wasDowned = !!e.downed;
         e.downed = !!msg.downed;
         if (this.mode === 'survival' && this.survival) {
-          if (e.downed) this.survival.downed[id] = e.deathPos || { x: e.st.x, y: e.st.y, z: e.st.z };
-          else delete this.survival.downed[id];
+          if (e.downed) {
+            if (!e.deathPos) e.deathPos = { x: e.st.x, y: e.st.y, z: e.st.z };
+            this.survival.downed[id] = e.deathPos;
+            if (e.rig) e.rig.root.visible = false;
+            this.spawnDownedBody(id, e.deathPos, this.colorOf(id));
+          } else {
+            delete this.survival.downed[id];
+            e.deathPos = null;
+            this.removeDownedBody(id);
+            if (e.rig) e.rig.root.visible = true;
+          }
         }
-        if (this.mode === 'survival') this.checkSurvivalFail();
+        if (this.mode === 'survival' && wasDowned !== e.downed) this.checkSurvivalFail();
       }
       if (msg.hp !== undefined) e.hp = msg.hp;
       if (msg.cp !== undefined) e.cp = msg.cp;
@@ -4357,6 +4625,7 @@
         });
         this.remotes = new Map();
       }
+      this.clearDownedBodies();
       this.bot = null;
       this.bots = [];
       this.botNav = null;
