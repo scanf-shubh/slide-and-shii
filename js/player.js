@@ -129,10 +129,14 @@
     canvas.width = 256;
     canvas.height = 64;
     const ctx = canvas.getContext('2d');
+    let lastLabel = null;
 
     function redraw(hp, maxHp, displayName) {
-      ctx.clearRect(0, 0, 256, 64);
       const label = displayName || name || 'Player';
+      const key = label + '|' + hp + '|' + maxHp;
+      if (key === lastLabel) return false;
+      lastLabel = key;
+      ctx.clearRect(0, 0, 256, 64);
       ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
       const tw = Math.min(220, ctx.measureText(label).width + 24);
       const bx = (256 - tw) / 2;
@@ -159,6 +163,7 @@
         ctx.fillStyle = pct > 0.5 ? '#7ce635' : pct > 0.25 ? '#f5b82e' : '#e8483f';
         ctx.fillRect(hx, 40, Math.round(bw * pct), 6);
       }
+      return true;
     }
 
     redraw(20, 20, name);
@@ -169,8 +174,7 @@
     sprite.scale.set(1.6, 0.4, 1);
     sprite.position.set(0, 2.22, 0);
     sprite.userData.redraw = (hp, maxHp, n) => {
-      redraw(hp, maxHp, n);
-      tex.needsUpdate = true;
+      if (redraw(hp, maxHp, n)) tex.needsUpdate = true;
     };
     return sprite;
   }
@@ -319,6 +323,7 @@
       root.add(nameSprite);
     }
 
+    const shadowMeshes = [headMesh, torsoMesh, leftArmMesh, rightArmMesh, leftLegMesh, rightLegMesh];
     const rig = {
       root,
       body,
@@ -341,6 +346,14 @@
       allMats,
       walkPhase: 0,
       currentSkin: skinId,
+      _shadowOn: true,
+
+      setShadowEnabled(on) {
+        on = !!on;
+        if (this._shadowOn === on) return;
+        this._shadowOn = on;
+        for (let i = 0; i < shadowMeshes.length; i++) shadowMeshes[i].castShadow = on;
+      },
 
       setSkin(newSkin) {
         if (this.currentSkin === newSkin) return;

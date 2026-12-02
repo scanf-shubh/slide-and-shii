@@ -39,10 +39,13 @@
   const SURVIVAL_MAX_PLAYERS = 5;
   const SURVIVAL_WAVES = 10;
   const SURVIVAL_PREP = 30;
-  const SURVIVAL_BOT_HP_STEP = 4;
+  const SURVIVAL_BOT_BASE_HP = 14;
+  const SURVIVAL_BOT_HP_STEP = 2;
+  const SURVIVAL_BOT_MAX_HP = 30;
   const SURVIVAL_BOT_SIGHT = 1e6;
   const SURVIVAL_BOT_MEMORY = 8;
   const SURVIVAL_BOT_BOW_RANGE = 34;
+  const SURVIVAL_REVIVE_RANGE = 2.1;
   const PLAYER_MAX_HP = 50;
   const POTION_MAX = 5;
   const POTION_HEAL = 10;
@@ -104,7 +107,7 @@
     scoresVisible: false, ffaTime: 300,
     playerHook: null, arrows: [], arrowSeq: 0,
     potions: POTION_MAX, potionCD: 0,
-    survival: null,
+    survival: null, survivalNetAcc: 0, lastSurvivalSync: 0, reviveReqAt: null, downedBodies: null,
 
     saveProfile() {
       store('voxarena.profile', this.profile);
@@ -185,6 +188,8 @@
       this.renderer.outputEncoding = THREE.sRGBEncoding;
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
       document.body.insertBefore(this.renderer.domElement, document.getElementById('hud'));
 
       this.scene = new THREE.Scene();
@@ -454,6 +459,7 @@
           steps++;
           this.fixedStep(TICK);
         }
+        this.tickSurvivalNet(dt);
         this.sendState(now);
       }
       if (this.me && (this.state === 'playing' || this.state === 'finished')) this.updateRespawn(now);
@@ -570,6 +576,9 @@
 
       const ev = P.tick(st, inp, this.pworld, this.voidY);
       C.tickStatus(me);
+      if (st.ground && st.y > (this.voidY || -20) + 1) {
+        me.lastSafe = { x: st.x, y: st.y, z: st.z };
+      }
 
       if (st.on && st.on.mover) {
         st.x += st.on._dx || 0; st.y += st.on._dy || 0; st.z += st.on._dz || 0;
@@ -926,6 +935,15 @@
       this.impactFrames(crit, true);
       VOX.Audio.play('impact');
 
+      if (target.ghost) {
+        this.net.send({
+          type: 'survival_hit', botId: target.id, dmg: dmg, crit: crit,
+          weapon: w.id, by: this.myId,
+        });
+        VOX.Audio.play(crit ? 'crit' : 'hit');
+        return;
+      }
+
       if (this.isRace()) {
         const kx = Math.sin(yaw) * kb, kz = Math.cos(yaw) * kb;
         target.st.vx -= kx;
@@ -1064,6 +1082,18 @@
       return true;
     },
 
+    pointInSolid(x, y, z) {
+      const blocks = this.pworld || [];
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        const th = b.th === undefined ? 1 : b.th;
+        if (x > b.x - b.w / 2 && x < b.x + b.w / 2 &&
+            y > b.y - th && y < b.y &&
+            z > b.z - b.d / 2 && z < b.z + b.d / 2) return true;
+      }
+      return false;
+    },
+
     tickArrows() {
       if (!this.arrows || !this.arrows.length) return;
       const w = C.weapon('bow');
@@ -1078,8 +1108,13 @@
           this.finishArrow(a, true);
           continue;
         }
+        if (this.pointInSolid(a.x, a.y, a.z)) {
+          this.world.spark(a.x, a.y, a.z, 0xe9eff7, 5, 1.8);
+          this.finishArrow(a, true);
+          continue;
+        }
         const dir = { x: a.vx / speed, y: a.vy / speed, z: a.vz / speed };
-        const travel = Math.max(0.1, a.ttl * (w.speed / 60));
+        const travel = Math.max(0.1, speed * 1.05);
         const worldHit = P.raycastWorld(this.pworld, { x: a.x, y: a.y, z: a.z }, dir, travel, { includeWalls: true });
         const blockT = (worldHit && worldHit.t <= travel) ? worldHit.t : Infinity;
         let hitT = blockT;
@@ -1139,6 +1174,24 @@
         if (this.multiplayer) {
           this.net.send({ type: 'bump', victim: target.id, by: byId, kb: kb, vy: w.kbVy || 0.1, yaw: yaw });
         }
+        VOX.Audio.play('hit');
+        return;
+      }
+      if (target.ghost) {
+        let gdmg = w.damage;
+        if (a && a.dmgMult) gdmg = Math.max(1, Math.round(gdmg * a.dmgMult));
+        this.net.send({
+          type: 'survival_hit', botId: target.id, dmg: gdmg, crit: false,
+          weapon: 'bow', by: this.myId,
+        });
+        VOX.Audio.play('hit');
+        return;
+      }
+      if (this.multiplayer && target !== this.me && !target.bot && byId !== this.myId) {
+        this.net.send({
+          type: 'hit', victim: target.id, dmg: w.damage, crit: false,
+          kb: w.kb, vy: w.kbVy || 0.135, yaw: yaw, by: byId, weapon: 'bow',
+        });
         VOX.Audio.play('hit');
         return;
       }
@@ -1276,17 +1329,21 @@
         me.hp = 0;
         me.deadUntil = Infinity;
         me.reviveT = 0;
-        me.deathPos = { x: me.st.x, y: me.st.y, z: me.st.z };
+        const death = this.survivalBodyGround({ x: me.st.x, y: me.st.y, z: me.st.z }, me.lastSafe);
+        me.deathPos = death || { x: me.st.x, y: me.st.y, z: me.st.z };
+        me.st.x = me.deathPos.x; me.st.y = me.deathPos.y + 0.02; me.st.z = me.deathPos.z;
+        me.st.vx = me.st.vy = me.st.vz = 0; me.st.grapple = null;
+        me.hookPull = null; this.playerHook = null; this.grappleHeld = false;
+        this.attackBuffer = 0; this.attackCD = 0; this.cancelSpearCharge();
         if (this.localRig) this.localRig.root.visible = false;
         VOX.Audio.play('kill');
-        this.world.spark(me.st.x, me.st.y + 1, me.st.z, 0xff5c5c, 16, 4);
+        this.world.spark(me.deathPos.x, me.deathPos.y + 0.5, me.deathPos.z, 0xff5c5c, 16, 4);
         VOX.UI.toast('Downed! Walk over a teammate to revive', '#ff5b5b');
         this.spawnDownedBody(this.myId, me.deathPos, this.colorOf(this.myId));
         this.hitPause = 0;
         this.shake = 0;
         this.shakeT = 0;
         this.impactFlash = 0;
-        this.placeAtSpawn();
         if (this.survival) this.survival.downed[this.myId] = me.deathPos;
         this.checkSurvivalFail();
         return;
@@ -1441,19 +1498,25 @@
       const sv = this.survival;
       if (sv.complete || sv.failed) return;
       this.checkSurvivalRevives(dt);
+      if (!this.survivalAuthority()) {
+        if (!sv.active) sv.prepLeft = Math.max(0, sv.prepLeft - dt);
+        return;
+      }
       if (sv.prepLeft > 0 && !sv.active) {
         sv.prepLeft = Math.max(0, sv.prepLeft - dt);
         if (sv.prepLeft === 0) this.startSurvivalWave();
         return;
       }
       if (sv.active) {
-        const alive = this.bots.filter((b) => !b.dead).length;
+        const alive = this.survivalAliveCount();
         if (alive <= 0) {
           sv.active = false;
           if ((sv.wave || 0) >= (sv.maxWaves || SURVIVAL_WAVES)) {
             this.endSurvival(true);
           } else {
             sv.prepLeft = SURVIVAL_PREP;
+            this.broadcastSurvivalSync(true);
+            this.broadcastSurvivalBots(true);
             VOX.UI.toast('Wave cleared! Prepare', '#8be02a');
           }
         }
@@ -1482,7 +1545,206 @@
       this.botNav = null;
     },
 
+    survivalBotPayload(bot) {
+      const st = bot.st;
+      return {
+        id: bot.id, name: bot.name, skin: bot.skin, color: bot.color,
+        x: st.x, y: st.y, z: st.z, vx: st.vx || 0, vz: st.vz || 0,
+        yaw: bot.yaw || 0, pitch: bot.pitch || 0, hp: Math.max(0, bot.hp),
+        maxHp: bot.maxHp || C.MAX_HP, weapon: bot.weapon || 'sword',
+        swing: bot.swing || 0, block: !!bot.block, dead: !!bot.dead,
+        ground: !!st.ground, sprint: !!st.sprint,
+      };
+    },
+
+    broadcastSurvivalSync(force) {
+      if (!this.multiplayer || !this.isHost() || !this.survival) return;
+      const now = performance.now();
+      if (!force && now - (this.lastSurvivalSync || 0) < 700) return;
+      this.lastSurvivalSync = now;
+      const sv = this.survival;
+      this.net.send({
+        type: 'survival_sync', wave: sv.wave || 0, maxWaves: sv.maxWaves || SURVIVAL_WAVES,
+        prepLeft: sv.prepLeft || 0, active: !!sv.active, complete: !!sv.complete,
+        failed: !!sv.failed, alive: this.survivalAliveCount(),
+      });
+    },
+
+    broadcastSurvivalBots(force) {
+      if (!this.multiplayer || !this.isHost() || !this.survival) return;
+      const bots = [];
+      for (let i = 0; i < this.bots.length; i++) {
+        const b = this.bots[i];
+        if (b && b.bot && b.waveEnemy) bots.push(this.survivalBotPayload(b));
+      }
+      this.net.send({ type: 'survival_bots', bots: bots });
+    },
+
+    tickSurvivalNet(dt) {
+      if (!this.multiplayer || !this.isHost() || !this.survival || this.state !== 'playing') return;
+      this.survivalNetAcc = (this.survivalNetAcc || 0) + dt;
+      if (this.survivalNetAcc < 0.1) return;
+      this.survivalNetAcc = 0;
+      this.broadcastSurvivalBots();
+      this.broadcastSurvivalSync(false);
+    },
+
+    onSurvivalSync(msg) {
+      if (!this.survival || this.survivalAuthority()) return;
+      const sv = this.survival;
+      if (!msg) return;
+      if (msg.wave !== undefined) sv.wave = Math.max(0, msg.wave | 0);
+      if (msg.maxWaves !== undefined) sv.maxWaves = Math.max(1, msg.maxWaves | 0);
+      if (msg.prepLeft !== undefined) sv.prepLeft = Math.max(0, +msg.prepLeft || 0);
+      if (msg.active !== undefined) sv.active = !!msg.active;
+      if (msg.complete !== undefined) sv.complete = !!msg.complete;
+      if (msg.failed !== undefined) sv.failed = !!msg.failed;
+    },
+
+    onSurvivalBots(msg) {
+      if (!this.survival || this.survivalAuthority() || this.state !== 'playing' || !msg || !Array.isArray(msg.bots)) return;
+      const seen = new Set();
+      for (let i = 0; i < msg.bots.length; i++) {
+        const b = msg.bots[i];
+        if (!b || !b.id) continue;
+        seen.add(b.id);
+        let e = this.remotes.get(b.id);
+        if (!e) {
+          const p = {
+            id: b.id, name: b.name || ('Wave Bot ' + (i + 1)), bot: true,
+            skin: b.skin, color: b.color, team: 1,
+          };
+          e = this.makeRemote(p, { x: b.x, y: b.y, z: b.z, yaw: b.yaw || 0 });
+          e.bot = true;
+          e.ghost = true;
+          e.waveEnemy = true;
+          e.spawnPos = { x: b.x, y: b.y, z: b.z };
+          e.lastSafe = { x: b.x, y: b.y, z: b.z };
+          this.remotes.set(b.id, e);
+        }
+        e.ghost = true;
+        e.waveEnemy = true;
+        e.target.x = b.x; e.target.y = b.y; e.target.z = b.z;
+        e.st.x = b.x; e.st.y = b.y; e.st.z = b.z;
+        e.st.vx = b.vx || 0; e.st.vz = b.vz || 0;
+        e.st.ground = !!b.ground; e.st.sprint = !!b.sprint;
+        e.vx = b.vx || 0; e.vz = b.vz || 0;
+        e.yaw = b.yaw || 0; e.targetYaw = b.yaw || 0;
+        e.pitch = b.pitch || 0;
+        e.weapon = b.weapon || 'sword';
+        e.swing = Math.max(0, b.swing || 0);
+        e.block = !!b.block;
+        e.hp = Math.max(0, +b.hp || 0);
+        e.maxHp = Math.max(1, +b.maxHp || C.MAX_HP);
+        e.dead = !!b.dead;
+        if (e.rig) {
+          e.rig.root.visible = !e.dead;
+          const now = performance.now();
+          if (!e.dead && (!e._labelAt || now - e._labelAt > 300)) {
+            e._labelAt = now;
+            e.rig.setLabel(e.name, e.hp, e.maxHp);
+          }
+        }
+      }
+      const remove = [];
+      this.remotes.forEach((e, id) => {
+        if (e && e.ghost && e.waveEnemy && !seen.has(id)) remove.push(id);
+      });
+      for (let i = 0; i < remove.length; i++) this.removeSurvivalGhost(remove[i]);
+    },
+
+    removeSurvivalGhost(id) {
+      const e = this.remotes.get(id);
+      if (!e || !e.ghost) return;
+      if (e.rig) {
+        try { this.scene.remove(e.rig.root); } catch (err) {}
+        if (e.rig.dispose) { try { e.rig.dispose(); } catch (err) {} }
+      }
+      if (e.rope) {
+        try { this.scene.remove(e.rope); } catch (err) {}
+        if (e.rope.geometry) { try { e.rope.geometry.dispose(); } catch (err) {} }
+        if (e.rope.material) { try { e.rope.material.dispose(); } catch (err) {} }
+      }
+      this.remotes.delete(id);
+    },
+
+    clearSurvivalGhosts() {
+      const ids = [];
+      this.remotes.forEach((e, id) => { if (e && e.ghost) ids.push(id); });
+      for (let i = 0; i < ids.length; i++) this.removeSurvivalGhost(ids[i]);
+    },
+
+    onSurvivalBotHp(msg) {
+      if (!msg || !msg.botId || this.survivalAuthority()) return;
+      const e = this.remotes.get(msg.botId);
+      if (!e || !e.ghost) return;
+      if (msg.hp !== undefined) e.hp = Math.max(0, +msg.hp || 0);
+      if (msg.maxHp !== undefined) e.maxHp = Math.max(1, +msg.maxHp || e.maxHp);
+      if (msg.dead !== undefined) e.dead = !!msg.dead;
+      if (msg.hit) { e.hitFlash = 12; e.swing = Math.max(e.swing || 0, 0.5); }
+      if (e.rig) {
+        e.rig.root.visible = !e.dead;
+        e.rig.setLabel(e.name, e.hp, e.maxHp);
+      }
+    },
+
+    onSurvivalHit(msg) {
+      if (!this.multiplayer || !this.isHost() || !this.survival || !msg || !msg.botId) return;
+      if (this.state !== 'playing') return;
+      const bot = this.remotes.get(msg.botId);
+      if (!bot || !bot.bot || !bot.waveEnemy || bot.dead) return;
+      const shooter = msg.id === this.myId ? this.me : this.remotes.get(msg.id);
+      if (!shooter || shooter.dead || shooter.downed) return;
+      const w = C.weapon(msg.weapon || 'sword');
+      const dist = Math.hypot(bot.st.x - shooter.st.x, bot.st.z - shooter.st.z);
+      const maxDist = w.id === 'bow' ? Math.max(SURVIVAL_BOT_BOW_RANGE, 42) : Math.max(w.reach || 3, 5);
+      if (dist > maxDist + 3) return;
+      const eye = C.eye(shooter.st, false);
+      const target = { x: bot.st.x, y: bot.st.y + 1, z: bot.st.z };
+      const dx = target.x - eye.x, dy = target.y - eye.y, dz = target.z - eye.z;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      if (this.lineBlocked(eye, { x: dx / len, y: dy / len, z: dz / len }, Math.max(0, len - 0.5))) return;
+      let dmg = Math.max(1, Math.min(30, Math.round(+msg.dmg || w.damage)));
+      if (msg.crit) dmg = Math.max(1, Math.round(dmg * 1.5));
+      const applied = C.applyDamage(bot, dmg);
+      if (applied <= 0) return;
+      bot.lastAttacker = msg.id || null;
+      bot.lastHitAt = performance.now();
+      bot.hitFlash = 12;
+      const yaw = Math.atan2(-(bot.st.x - shooter.st.x), -(bot.st.z - shooter.st.z));
+      const kbMult = 0.35;
+      bot.st.vx -= Math.sin(yaw) * (w.kb || 0.1) * kbMult;
+      bot.st.vz -= Math.cos(yaw) * (w.kb || 0.1) * kbMult;
+      this.world.spark(bot.st.x, bot.st.y + 1.1, bot.st.z, 0xffd23f, 7, 2.6);
+      if (bot.hp <= 0) this.onBotDeath(bot, msg.id || null);
+      this.net.send({ type: 'survival_bot_hp', botId: bot.id, hp: Math.max(0, bot.hp), maxHp: bot.maxHp, dead: !!bot.dead, hit: true });
+      this.broadcastSurvivalBots(true);
+    },
+
+    onSurvivalReviveReq(msg) {
+      if (!this.multiplayer || !this.isHost() || !this.survival || !msg || !msg.target) return;
+      const target = msg.target === this.myId ? this.me : this.remotes.get(msg.target);
+      const requester = msg.id === this.myId ? this.me : this.remotes.get(msg.id);
+      if (!target || !target.downed || !requester || requester.dead || requester.downed) return;
+      const pos = this.downedBodyPos(target);
+      if (!pos) return;
+      const d = Math.hypot(requester.st.x - pos.x, requester.st.z - pos.z);
+      if (d > SURVIVAL_REVIVE_RANGE + 0.8 || Math.abs(requester.st.y - pos.y) > 3.2) return;
+      this.reviveSurvivalPlayer(msg.target, { broadcast: true, by: msg.id });
+    },
+
+    onSurvivalRevive(msg) {
+      if (!msg || !msg.target || this.survivalAuthority()) return;
+      const hasPos = Number.isFinite(+msg.x) && Number.isFinite(+msg.y) && Number.isFinite(+msg.z);
+      this.reviveSurvivalPlayer(msg.target, {
+        broadcast: false, fromNet: true,
+        pos: hasPos ? { x: +msg.x, y: +msg.y, z: +msg.z } : null,
+        hp: msg.hp,
+      });
+    },
+
     startSurvivalWave() {
+      if (!this.survivalAuthority()) return;
       const sv = this.survival;
       if (!sv) return;
       this.clearSurvivalEnemies();
@@ -1494,6 +1756,8 @@
       sv.active = true;
       sv.prepLeft = 0;
       this.spawnSurvivalEnemies(sv.wave);
+      this.broadcastSurvivalSync(true);
+      this.broadcastSurvivalBots(true);
       VOX.UI.toast('Wave ' + sv.wave + ' / ' + (sv.maxWaves || SURVIVAL_WAVES), '#ff7a45');
       VOX.Audio.play('cp');
     },
@@ -1572,9 +1836,28 @@
       return true;
     },
 
+    survivalHumans() {
+      const now = performance.now();
+      if (this._survivalHumans && now - (this._survivalHumansAt || 0) < 100) return this._survivalHumans;
+      const list = [];
+      const me = this.me;
+      if (me && me.st && !me.finished && !me.dead && !me.downed) list.push(me);
+      if (this.remotes) {
+        this.remotes.forEach((e) => {
+          if (e && !e.bot && !e.dead && !e.finished && !e.downed && e.st) list.push(e);
+        });
+      }
+      this._survivalHumans = list;
+      this._survivalHumansAt = now;
+      return list;
+    },
+
     survivalIntel() {
       if (!this.isSurvival()) return null;
-      if (!this._survivalIntel) this._survivalIntel = { target: null, anchor: null, breaches: [], alive: [], aliveAt: 0, pressers: null, pressAt: 0 };
+      if (!this._survivalIntel) this._survivalIntel = {
+        target: null, anchor: null, breaches: [], alive: [], aliveAt: 0,
+        pressers: null, pressAt: 0, pressersBy: {}, pressAtBy: {},
+      };
       const intel = this._survivalIntel;
       const now = performance.now();
       const me = this.me;
@@ -1589,23 +1872,34 @@
       return intel;
     },
 
-    survivalPressers(intel) {
+    survivalPressers(intel, targetEnt) {
       if (!this.isSurvival() || !intel) return null;
       const now = performance.now();
-      if (intel.pressers && now - (intel.pressAt || 0) < 250) return intel.pressers;
+      const target = targetEnt && targetEnt.st ? targetEnt.st : (intel.target || (this.me && this.me.st ? this.me.st : null));
+      const key = targetEnt && targetEnt.id ? targetEnt.id : 'default';
+      if (!intel.pressersBy) intel.pressersBy = {};
+      if (!intel.pressAtBy) intel.pressAtBy = {};
+      if (intel.pressersBy[key] && now - (intel.pressAtBy[key] || 0) < 250) return intel.pressersBy[key];
       const alive = (intel.alive && intel.alive.length) ? intel.alive : this.bots.filter((b) => b.bot && !b.dead && b.waveEnemy);
-      const target = intel.target || (this.me && this.me.st ? this.me.st : null);
-      if (!target) { intel.pressers = new Set(); intel.pressAt = now; return intel.pressers; }
-      const maxPress = Math.max(1, Math.min(3, Math.ceil(alive.length / 4)));
+      if (!target) {
+        const empty = new Set();
+        intel.pressersBy[key] = empty; intel.pressAtBy[key] = now;
+        return empty;
+      }
+      const humans = Math.max(1, this.survivalHumans().length);
+      const maxPress = Math.max(1, Math.min(3, Math.ceil(alive.length / humans)));
       const rank = (b) => Math.hypot(b.st.x - target.x, b.st.z - target.z);
       const sorted = alive.slice().sort((a, b) => rank(a) - rank(b));
       const picked = new Set();
-      if (intel.pressers) {
+      const previous = intel.pressersBy[key];
+      if (previous) {
         for (let i = 0; i < sorted.length && picked.size < maxPress; i++) {
-          if (intel.pressers.has(sorted[i].id) && rank(sorted[i]) < 10 + maxPress * 1.5) picked.add(sorted[i].id);
+          if (previous.has(sorted[i].id) && rank(sorted[i]) < 10 + maxPress * 1.5) picked.add(sorted[i].id);
         }
       }
       for (let i = 0; i < sorted.length && picked.size < maxPress; i++) picked.add(sorted[i].id);
+      intel.pressersBy[key] = picked;
+      intel.pressAtBy[key] = now;
       intel.pressers = picked;
       intel.pressAt = now;
       return picked;
@@ -1631,14 +1925,15 @@
       const alive = (intel && intel.alive && intel.alive.length) ? intel.alive : this.bots.filter((b) => b.bot && !b.dead && b.waveEnemy);
       if (alive.length <= 1) return 'rush';
       const sorted = alive.slice().sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-      const idx = sorted.findIndex((b) => b.id === bot.id);
-      const target = intel && intel.target ? intel.target : (this.me && this.me.st ? this.me.st : null);
+      const idx = Math.max(0, sorted.findIndex((b) => b.id === bot.id));
+      const targetEnt = bot.botTarget || this.botAlertEntity(bot) || this.botPickTarget(bot);
+      const target = targetEnt && targetEnt.st ? targetEnt.st : null;
       if (!target) return 'rush';
       const dx = target.x - bot.st.x, dz = target.z - bot.st.z;
       const dy = target.y - bot.st.y;
       const dist = Math.hypot(dx, dz);
       const voidAhead = dist > 0.1 ? this.botVoidAhead(bot, dx / dist, dz / dist) : false;
-      const clear = this.me ? this.botLineClear(bot.st, this.me.st) : false;
+      const clear = this.botLineClear(bot.st, target);
       let closeAttackers = 0, myCloseRank = 0;
       const myD = dist;
       for (let i = 0; i < alive.length; i++) {
@@ -1647,22 +1942,20 @@
         if (d < 4.8) closeAttackers++;
         if (d < myD) myCloseRank++;
       }
-      if (closeAttackers > 2 && myCloseRank >= 2 && dy < 2.5) {
-        return idx % 2 === 0 ? 'archer' : 'support';
+      if (closeAttackers > 3 && myCloseRank >= 3 && dy < 2.5) {
+        return idx % 3 === 0 ? 'archer' : 'support';
       }
       if (dy > 1.5 || voidAhead) {
         if (idx === 0) return 'builder';
-        if (idx === 1) return 'archer';
-        if (idx % 3 === 0) return 'grappler';
+        if (idx % 4 === 1) return 'grappler';
         return 'rush';
       }
       if (!clear) {
-        if (idx % 4 === 1) return 'archer';
-        if (idx % 4 === 2) return 'grappler';
+        if (idx % 4 === 1) return 'grappler';
         return 'breaker';
       }
-      if (idx % 4 === 0) return 'archer';
-      if (idx % 4 === 1) return 'grappler';
+      if (idx % 5 === 0) return 'archer';
+      if (idx % 5 === 1) return 'grappler';
       return 'rush';
     },
 
@@ -1716,12 +2009,36 @@
         entry.lastSafe = { x: spawn.x, y: spawn.y, z: spawn.z };
         entry.spawnDelay = 0.9 + i * 0.28;
         entry.weapon = ['sword', 'spear', 'bow', 'grapple'][(wave + i) % 4];
-        entry.maxHp = C.MAX_HP + Math.max(0, wave - 1) * SURVIVAL_BOT_HP_STEP;
+        entry.maxHp = Math.min(SURVIVAL_BOT_MAX_HP, SURVIVAL_BOT_BASE_HP + Math.max(0, wave - 1) * SURVIVAL_BOT_HP_STEP);
         entry.hp = entry.maxHp;
         this.remotes.set(id, entry);
         this.bots.push(entry);
       }
       this.botNav = null;
+    },
+
+    survivalBodyGround(pos, lastSafe) {
+      const src = pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)
+        ? pos : (lastSafe || null);
+      if (!src) return null;
+      const blocks = this.pworld || [];
+      let best = null;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b || b.mover || b.isEnclosure || b.t === 'wall') continue;
+        const th = b.th === undefined ? 1 : b.th;
+        if (!(th > 0) || !(b.w > 0) || !(b.d > 0)) continue;
+        if (src.x <= b.x - b.w / 2 || src.x >= b.x + b.w / 2) continue;
+        if (src.z <= b.z - b.d / 2 || src.z >= b.z + b.d / 2) continue;
+        const top = b.y;
+        if (top > src.y + 0.7 || top < src.y - 12) continue;
+        if (P.boxHit(this.pworld, src.x, top + 0.25, src.z)) continue;
+        if (P.boxHit(this.pworld, src.x, top + 0.9, src.z)) continue;
+        if (best === null || top > best) best = top;
+      }
+      if (best !== null) return { x: src.x, y: best + 0.03, z: src.z };
+      if (lastSafe && Number.isFinite(lastSafe.y)) return { x: lastSafe.x, y: lastSafe.y + 0.03, z: lastSafe.z };
+      return { x: src.x, y: src.y + 0.02, z: src.z };
     },
 
     downedBodyPos(e) {
@@ -1733,25 +2050,82 @@
     spawnDownedBody(id, pos, color) {
       if (!pos) return;
       if (!this.downedBodies) this.downedBodies = {};
-      if (this.downedBodies[id]) return;
-      const geo = new THREE.BoxGeometry(0.78, 0.2, 1.7);
-      const mat = new THREE.MeshLambertMaterial({ color: color || '#e9eff7' });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(pos.x, pos.y + 0.12, pos.z);
-      mesh.rotation.y = 0.35;
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      this.scene.add(mesh);
-      this.downedBodies[id] = mesh;
+      if (this.downedBodies[id]) {
+        const old = this.downedBodies[id];
+        if (old.root) old.root.position.set(pos.x, pos.y, pos.z);
+        old.baseY = pos.y;
+        return;
+      }
+      const root = new THREE.Group();
+      const mats = [];
+      const parts = [];
+      const add = (w, h, d, x, y, z, tone) => {
+        const mat = new THREE.MeshLambertMaterial({ color: tone || color || '#e9eff7' });
+        mats.push(mat);
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        root.add(mesh);
+        parts.push(mesh);
+        return mesh;
+      };
+      add(0.62, 0.22, 1.02, 0, 0.12, 0.08, color || '#e9eff7');
+      add(0.34, 0.3, 0.34, 0, 0.16, -0.66, color || '#e9eff7');
+      add(0.18, 0.16, 0.7, -0.4, 0.1, 0.18, color || '#e9eff7');
+      add(0.18, 0.16, 0.7, 0.4, 0.1, 0.18, color || '#e9eff7');
+      add(0.2, 0.16, 0.78, -0.17, 0.09, 0.84, color || '#e9eff7');
+      add(0.2, 0.16, 0.78, 0.17, 0.09, 0.84, color || '#e9eff7');
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0x8be02a, transparent: true, opacity: 0.5, side: THREE.DoubleSide });
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.72, 0.82, 24), ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.015;
+      root.add(ring);
+      mats.push(ringMat);
+      root.position.set(pos.x, pos.y, pos.z);
+      root.rotation.y = 0.35;
+      this.scene.add(root);
+      this.downedBodies[id] = {
+        root: root, parts: parts, mats: mats, ring: ring, t: 0,
+        baseY: pos.y, color: color || '#e9eff7',
+      };
+    },
+
+    updateDownedBodies(dt) {
+      if (!this.downedBodies) return;
+      Object.keys(this.downedBodies).forEach((id) => {
+        const body = this.downedBodies[id];
+        if (!body || !body.root) return;
+        body.t += dt;
+        const breathe = Math.sin(body.t * 2.1);
+        const arm = Math.sin(body.t * 1.35);
+        if (body.parts[0]) body.parts[0].scale.y = 1 + breathe * 0.035;
+        if (body.parts[2]) body.parts[2].rotation.z = 0.08 + arm * 0.08;
+        if (body.parts[3]) body.parts[3].rotation.z = -0.08 - arm * 0.08;
+        if (body.parts[1]) body.parts[1].rotation.z = breathe * 0.05;
+        if (body.ring) {
+          const s = 1 + Math.sin(body.t * 3.2) * 0.08;
+          body.ring.scale.set(s, s, s);
+          if (body.ring.material) body.ring.material.opacity = 0.35 + (Math.sin(body.t * 3.2) + 1) * 0.12;
+        }
+      });
     },
 
     removeDownedBody(id) {
       if (!this.downedBodies) return;
-      const mesh = this.downedBodies[id];
-      if (!mesh) return;
-      this.scene.remove(mesh);
-      if (mesh.geometry) mesh.geometry.dispose();
-      if (mesh.material) mesh.material.dispose();
+      const body = this.downedBodies[id];
+      if (!body) return;
+      if (body.root) {
+        this.scene.remove(body.root);
+        body.root.traverse((child) => {
+          if (child.geometry) { try { child.geometry.dispose(); } catch (e) {} }
+        });
+        if (body.mats) {
+          for (let i = 0; i < body.mats.length; i++) {
+            try { body.mats[i].dispose(); } catch (e) {}
+          }
+        }
+      }
       delete this.downedBodies[id];
     },
 
@@ -1763,60 +2137,75 @@
     checkSurvivalRevives(dt) {
       if (this.mode !== 'survival' || !this.me) return;
       const me = this.me;
-      const tryRevive = (target, id) => {
-        if (!target || !target.downed) return;
-        const pos = this.downedBodyPos(target);
-        if (!pos) return;
-        const d = Math.hypot(me.st.x - pos.x, me.st.z - pos.z);
-        if (d < 1.9 && Math.abs(me.st.y - pos.y) < 2.6) {
-          this.reviveSurvivalPlayer(id);
-        }
-      };
+      if (me.dead || me.downed) return;
       for (const [id, e] of this.remotes.entries()) {
         if (e.bot || !e.downed) continue;
-        tryRevive(e, id);
-      }
-      if (this.me.downed) {
-        for (const [id, e] of this.remotes.entries()) {
-          if (e.bot || e.dead) continue;
-          const pos = this.downedBodyPos(this.me);
-          if (!pos) return;
-          const d = Math.hypot(e.st.x - pos.x, e.st.z - pos.z);
-          if (d < 1.9 && Math.abs(e.st.y - pos.y) < 2.6) {
-            this.reviveSurvivalPlayer(this.myId);
-            break;
-          }
+        const pos = this.downedBodyPos(e);
+        if (!pos) continue;
+        const d = Math.hypot(me.st.x - pos.x, me.st.z - pos.z);
+        if (d >= SURVIVAL_REVIVE_RANGE || Math.abs(me.st.y - pos.y) >= 3.0) continue;
+        if (this.multiplayer && !this.isHost()) {
+          if (!this.reviveReqAt) this.reviveReqAt = {};
+          const now = performance.now();
+          if (now - (this.reviveReqAt[id] || 0) < 400) continue;
+          this.reviveReqAt[id] = now;
+          this.net.send({ type: 'survival_revive_req', target: id, by: this.myId });
+        } else {
+          this.reviveSurvivalPlayer(id, { broadcast: true, by: this.myId });
         }
       }
     },
 
-    reviveSurvivalPlayer(id) {
+    reviveSurvivalPlayer(id, opts) {
+      opts = opts || {};
+      if (!this.survival) return;
+      const target = id === this.myId ? this.me : this.remotes.get(id);
+      if (!target || !target.downed) return;
+      if (id !== this.myId && target.bot) return;
+      const raw = opts.pos || this.downedBodyPos(target) || target.st;
+      const ground = this.survivalBodyGround(raw, target.lastSafe) || { x: raw.x, y: raw.y, z: raw.z };
+      const hp = Math.max(1, Math.round(+opts.hp || PLAYER_MAX_HP * 0.6));
       if (id === this.myId) {
         const me = this.me;
-        if (!me || !me.downed) return;
-        me.downed = false; me.dead = false; me.hp = Math.ceil(PLAYER_MAX_HP * 0.6);
+        me.downed = false; me.dead = false; me.hp = Math.min(PLAYER_MAX_HP, hp);
         me.invuln = 60; me.reviveT = 0; me.deadUntil = 0;
-        if (me.deathPos) { me.st.x = me.deathPos.x; me.st.y = me.deathPos.y + 0.05; me.st.z = me.deathPos.z; me.st.vx = me.st.vy = me.st.vz = 0; }
+        me.st.x = ground.x; me.st.y = ground.y + 0.02; me.st.z = ground.z;
+        me.st.vx = me.st.vy = me.st.vz = 0; me.st.grapple = null; me.st.ground = true;
+        me.st.on = null; me.st.slideT = 0; me.st.boostT = 0;
+        me.hookPull = null; me.deathPos = null;
+        me.lastSafe = { x: ground.x, y: ground.y, z: ground.z };
+        this.playerHook = null;
+        this.hitPause = 0; this.attackBuffer = 0; this.attackCD = 0;
+        this.spearChargeActive = false; this.spearCharge = 0;
+        this.prevLocal = { x: ground.x, y: ground.y, z: ground.z };
         if (this.localRig) this.localRig.root.visible = this.thirdPerson;
-        if (this.survival && this.survival.downed) delete this.survival.downed[id];
-        this.removeDownedBody(id);
         VOX.UI.toast('Revived!', '#8be02a');
-        VOX.Audio.play('respawn');
-        return;
+      } else {
+        const e = target;
+        e.downed = false; e.dead = false; e.hp = Math.min(PLAYER_MAX_HP, hp); e.reviveT = 0; e.deadUntil = 0;
+        e.st.x = ground.x; e.st.y = ground.y + 0.02; e.st.z = ground.z;
+        e.st.vx = e.st.vy = e.st.vz = 0; e.st.grapple = null; e.st.ground = true;
+        e.deathPos = null;
+        e.cur.x = ground.x; e.cur.y = ground.y; e.cur.z = ground.z;
+        e.target.x = ground.x; e.target.y = ground.y; e.target.z = ground.z;
+        e.lastSafe = { x: ground.x, y: ground.y, z: ground.z };
+        if (e.rig) e.rig.root.visible = true;
+        VOX.UI.toast('Revived ' + e.name, '#8be02a');
       }
-      const e = this.remotes.get(id);
-      if (!e || !e.downed || e.bot) return;
-      e.downed = false; e.dead = false; e.hp = Math.ceil(PLAYER_MAX_HP * 0.6); e.reviveT = 0; e.deadUntil = 0;
-      if (e.deathPos) { e.st.x = e.deathPos.x; e.st.y = e.deathPos.y + 0.05; e.st.z = e.deathPos.z; e.st.vx = e.st.vy = e.st.vz = 0; e.cur.x = e.st.x; e.cur.y = e.st.y; e.cur.z = e.st.z; e.target.x = e.st.x; e.target.y = e.st.y; e.target.z = e.st.z; }
-      if (e.rig) e.rig.root.visible = true;
       if (this.survival && this.survival.downed) delete this.survival.downed[id];
       this.removeDownedBody(id);
-      VOX.UI.toast('Revived ' + e.name, '#8be02a');
       VOX.Audio.play('respawn');
+      if (opts.broadcast && this.multiplayer && this.isHost()) {
+        this.net.send({
+          type: 'survival_revive', target: id, x: ground.x, y: ground.y, z: ground.z,
+          hp: hp, by: opts.by || this.myId,
+        });
+      }
     },
 
     checkSurvivalFail() {
       if (this.mode !== 'survival' || !this.survival || this.state !== 'playing') return;
+      if (this.multiplayer && !this.isHost()) return;
       const players = this.matchPlayers.filter((p) => !p.bot);
       const allDown = players.length > 0 && players.every((p) => {
         if (p.id === this.myId) return !!this.me && this.me.downed;
@@ -1828,6 +2217,7 @@
 
     endSurvival(win) {
       if (!this.survival || this.state === 'finished') return;
+      if (this.multiplayer && !this.isHost()) return;
       this.survival.complete = !!win;
       this.survival.failed = !win;
       this.survival.active = false;
@@ -1837,10 +2227,12 @@
       this.impactFlash = 0;
       this.clearSurvivalEnemies();
       const title = win ? 'SURVIVAL COMPLETE' : 'SURVIVAL FAILED';
-      this.endPvpMatch({
+      const result = {
         mode: 'survival', winnerId: win ? this.myId : null, scores: this.scoresSnapshot(), title: title,
         survival: { wave: this.survival.wave, maxWaves: this.survival.maxWaves, win: !!win },
-      });
+      };
+      if (this.multiplayer) this.net.send({ type: 'match_over', result: result });
+      this.endPvpMatch(result);
     },
 
     hostEndMatch(winnerId, winnerTeam, title) {
@@ -1858,6 +2250,11 @@
     endPvpMatch(result) {
       if (this.state === 'finished') return;
       this.state = 'finished';
+      if (this.isSurvival()) {
+        this.clearSurvivalGhosts();
+        this.clearDownedBodies();
+        if (this.isHost()) this.clearSurvivalEnemies();
+      }
       const mine = this.scores[this.myId] || { kills: 0, deaths: 0 };
       if (mine.kills > this.stats.bestKills) { this.stats.bestKills = mine.kills; this.saveProfile(); }
       this.showPvpResults(result);
@@ -1894,29 +2291,56 @@
     },
 
     botPickTarget(bot) {
-      if (this.isSurvival() && bot && bot.bot) {
-        const me = this.me;
-        if (me && !me.finished && (!me.dead || me.downed)) return me;
+      if (!this.isSurvival() || !bot || !bot.bot) {
+        let best = null, bestScore = 1e9;
+        const consider = (e) => {
+          if (!e || e === bot || e.id === bot.id || e.dead || e.finished) return;
+          const d = Math.hypot(e.st.x - bot.st.x, e.st.z - bot.st.z);
+          const score = d - (e === this.me ? 1.5 : 0);
+          if (score < bestScore) { bestScore = score; best = e; }
+        };
+        if (this.me && !this.me.dead && !this.me.finished) consider(this.me);
+        for (let i = 0; i < this.bots.length; i++) consider(this.bots[i]);
+        return best;
+      }
+      const now = performance.now();
+      const alerted = this.botAlertEntity(bot);
+      if (alerted) {
+        bot.botTarget = alerted;
+        bot.botTargetId = alerted.id;
+        bot.botTargetAt = now;
+        return alerted;
+      }
+      const humans = this.survivalHumans();
+      if (!humans.length) return null;
+      const valid = (e) => !!e && e !== bot && !e.dead && !e.finished && !e.downed && e.st;
+      const distTo = (e) => Math.hypot(e.st.x - bot.st.x, e.st.z - bot.st.z);
+      const current = bot.botTarget;
+      if (valid(current)) {
+        const d = distTo(current);
+        if (d <= 38 || humans.length === 1) {
+          bot.botTargetId = current.id;
+          return current;
+        }
+      }
+      const load = {};
+      for (let i = 0; i < this.bots.length; i++) {
+        const b = this.bots[i];
+        if (!b || b === bot || !b.waveEnemy || b.dead || !b.botTargetId) continue;
+        load[b.botTargetId] = (load[b.botTargetId] || 0) + 1;
       }
       let best = null, bestScore = 1e9;
-      if (this.isSurvival() && bot && bot.bot) {
-        const alerted = this.botAlertEntity(bot);
-        if (alerted) return alerted;
-      }
-      const consider = (e) => {
-        if (!e || e === bot || e.id === bot.id || e.dead || e.finished) return;
-        if (this.mode === 'survival' && bot.bot && e.bot) return;
-        if (this.mode === 'survival' && bot.bot && e.downed) return;
-        const d = Math.hypot(e.st.x - bot.st.x, e.st.z - bot.st.z);
-        if (this.mode === 'survival' && bot.bot && d > SURVIVAL_BOT_SIGHT) return;
-        const score = d - (e === this.me ? 1.5 : 0);
+      for (let i = 0; i < humans.length; i++) {
+        const e = humans[i];
+        if (!valid(e)) continue;
+        const d = distTo(e);
+        const score = d + (load[e.id] || 0) * 10 + (e === this.me ? 1.5 : 0);
         if (score < bestScore) { bestScore = score; best = e; }
-      };
-      if (this.me && !this.me.dead && !this.me.finished) consider(this.me);
-      for (let i = 0; i < this.bots.length; i++) consider(this.bots[i]);
-      if (this.isSurvival()) {
-        this.remotes.forEach((e) => { if (e && !e.bot) consider(e); });
       }
+      if (!best) return null;
+      bot.botTarget = best;
+      bot.botTargetId = best.id;
+      bot.botTargetAt = now;
       return best;
     },
 
@@ -2107,6 +2531,7 @@
       if (!P.canPlaceBlock(this.pworld, cell, players)) return false;
       const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: cover ? 2 : 1, t: 'stone_brick' };
       this.addBlockObject(b);
+      if (this.multiplayer && this.isHost()) this.net.send({ type: 'block_place', b: b });
       VOX.Audio.play('place', 'bot');
       this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 5, 2);
       return true;
@@ -2129,6 +2554,7 @@
       if (!P.canPlaceBlock(this.pworld, cell, players)) return false;
       const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
       this.addBlockObject(b);
+      if (this.multiplayer && this.isHost()) this.net.send({ type: 'block_place', b: b });
       bot.cd.build = 0.25;
       VOX.Audio.play('place', 'bot');
       this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 5, 2);
@@ -2145,7 +2571,7 @@
       const players = [];
       if (this.me && !this.me.dead) players.push(this.me.st);
       for (let i = 0; i < this.bots.length; i++) if (!this.bots[i].dead) players.push(this.bots[i].st);
-      for (let r = 1.2; r <= 2.6; r += 0.7) {
+      for (let r = 0.85; r <= 2.8; r += 0.65) {
         const cx = Math.floor(st.x + ux * r);
         const cz = Math.floor(st.z + uz * r);
         const floor = this.botCellFloor(cx, cz, st.y);
@@ -2156,6 +2582,7 @@
         if (!P.canPlaceBlock(this.pworld, cell, players)) continue;
         const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
         this.addBlockObject(b);
+        if (this.multiplayer && this.isHost()) this.net.send({ type: 'block_place', b: b });
         bot.cd.build = 0.18;
         VOX.Audio.play('place', 'bot');
         this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 5, 2);
@@ -2202,7 +2629,9 @@
           this.world.spark(b.x, b.y - 0.5, b.z, 0xffd23f, 14, 3.4);
           VOX.Audio.play('break', 'bot');
           this.clearBlockCrack(b);
+          const broken = { x: b.x, y: b.y, z: b.z, t: b.t };
           this.removeBlockObject(b);
+          if (this.multiplayer && this.isHost()) this.net.send({ type: 'block_break', b: broken });
           this.botNav = null;
         }
         return true;
@@ -2214,6 +2643,17 @@
       if (!target || !byEnt || target.dead || target.finished || target.id === byId) return 0;
       let amount = Math.max(1, Math.round(dmg));
       if (target.block) amount = Math.max(1, Math.round(amount * (C.weapon(target.weapon).block || C.SWORD_BLOCK_MULT)));
+      if (this.multiplayer && target !== this.me && !target.bot) {
+        const yaw = Math.atan2(-(target.st.x - byEnt.st.x), -(target.st.z - byEnt.st.z));
+        this.net.send({
+          type: 'hit', victim: target.id, dmg: amount, crit: !!crit,
+          kb: (w && w.kb) || 0.135, yaw: yaw, by: byId,
+          weapon: (w && w.id) || 'sword',
+        });
+        target.hitFlash = 12;
+        this.world.spark(target.st.x, target.st.y + 1.1, target.st.z, crit ? 0xffd23f : 0xff5c5c, crit ? 12 : 7, 3);
+        return amount;
+      }
       const applied = C.applyDamage(target, amount);
       if (applied <= 0) return 0;
       const yaw = Math.atan2(-(target.st.x - byEnt.st.x), -(target.st.z - byEnt.st.z));
@@ -2244,6 +2684,7 @@
 
     botHook(bot, target) {
       if (!bot || !target || bot.cd.hook > 0) return false;
+      if (!this.botLineClear(bot.st, target.st)) return false;
       bot.cd.hook = this.isSurvival() ? 4.8 : 7.5;
       bot.hookTargetId = target.id;
       bot.hookTtl = 0.55;
@@ -2260,11 +2701,12 @@
       const aim = Math.atan2(-(target.st.x - bot.st.x), -(target.st.z - bot.st.z));
       if (Math.abs(angleTo(bot.yaw, aim)) > 0.72) return false;
       const cd = bot.cd;
-      const dmgMult = this.isSurvival() ? clamp(0.45 + ((this.wave || 1) - 1) * 0.08, 0.45, 1.3) : 1;
+      const wave = (this.survival && this.survival.wave) || 1;
+      const dmgMult = this.isSurvival() ? clamp(0.55 + (wave - 1) * 0.08, 0.55, 1.35) : 1;
       if (dist < 3.05 && cd.sword <= 0) {
         const w = C.weapon('sword');
         const crit = C.crit(bot.st);
-        cd.sword = 0.85 + Math.random() * 0.35;
+        cd.sword = (this.isSurvival() ? 0.62 : 0.85) + Math.random() * 0.3;
         bot.swing = 1;
         VOX.Audio.play('swing', 'bot');
         this.combatHit(bot.id, bot, target, Math.max(1, Math.round(P.dmgOf(w.damage, crit) * dmgMult)), w, crit);
@@ -2272,7 +2714,7 @@
       }
       if (dist >= 3.05 && dist <= 6.35 && cd.spear <= 0) {
         const w = C.weapon('spear');
-        cd.spear = 1.35 + Math.random() * 0.3;
+        cd.spear = (this.isSurvival() ? 1.0 : 1.35) + Math.random() * 0.3;
         bot.swing = 1;
         VOX.Audio.play('spear', 'bot');
         const dx = target.st.x - bot.st.x, dz = target.st.z - bot.st.z;
@@ -2322,7 +2764,13 @@
         };
         this.spawnArrow(a);
         this.arrows.push(a);
-        cd.bow = 1.4 + Math.random() * 0.4;
+        if (this.multiplayer && this.isHost()) {
+          this.net.send({
+            type: 'arrow', aid: a.aid, owner: bot.id,
+            x: a.x, y: a.y, z: a.z, vx: a.vx, vy: a.vy, vz: a.vz, ttl: a.ttl,
+          });
+        }
+        cd.bow = (this.isSurvival() ? 1.05 : 1.4) + Math.random() * 0.35;
         bot.swing = 1;
         VOX.Audio.play('bow', 'bot');
         return true;
@@ -2408,9 +2856,9 @@
 
     botHuntGoal(bot, target) {
       if (!this.isSurvival() || !bot || !bot.bot) return null;
-      const intel = this.survivalIntel();
-      if (intel && intel.target) return { x: intel.target.x, y: intel.target.y, z: intel.target.z };
       if (target && target.st) return { x: target.st.x, y: target.st.y, z: target.st.z };
+      const own = bot.botTarget;
+      if (own && own.st) return { x: own.st.x, y: own.st.y, z: own.st.z };
       const alert = bot.alert && bot.alert.until > performance.now() ? bot.alert : null;
       if (alert) return { x: alert.x, y: alert.y, z: alert.z };
       return null;
@@ -2465,6 +2913,7 @@
       if (!P.canPlaceBlock(this.pworld, cell, players)) return false;
       const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
       this.addBlockObject(b);
+      if (this.multiplayer && this.isHost()) this.net.send({ type: 'block_place', b: b });
       VOX.Audio.play('place', 'bot');
       this.world.spark(b.x, b.y - 0.5, b.z, 0xe9eff7, 4, 1.5);
       bot.cd.tower = 0.12;
@@ -2555,7 +3004,7 @@
       }
       const role = this.survivalRole(bot);
       bot.ai.role = role;
-      const pressers = this.survivalPressers(intel);
+      const pressers = this.survivalPressers(intel, target);
       const presser = !pressers || pressers.has(bot.id);
       bot.ai.presser = presser;
       if (!target) {
@@ -2577,7 +3026,7 @@
       const clear = this.botLineClear(st, target.st);
       const lowHp = bot.hp <= 6;
       const verticalGoal = this.isSurvival() && !!huntGoal && huntGoal.y - st.y > 1.5;
-      const towerMode = this.isSurvival() && verticalGoal && dist < 6.5 && presser;
+      const towerMode = this.isSurvival() && verticalGoal && dist < 7.5;
       const ringMode = this.isSurvival() && !presser && !towerMode;
       const forceAdvance = this.isSurvival() && !towerMode && !ringMode && (!clear || verticalGoal);
       const needPath = !ringMode && (!clear || Math.abs(dy) > 1.1);
@@ -3197,6 +3646,11 @@
       const dz = sz - me.st.z;
       const dist = Math.hypot(dx, dy, dz);
       if (dist > 1.8) {
+        const len = dist || 1;
+        if (this.lineBlocked({ x: sx, y: sy, z: sz }, { x: dx / len, y: dy / len, z: dz / len }, Math.max(0, dist - 0.6))) {
+          me.hookPull = null;
+          return;
+        }
         const pull = 0.18 / Math.max(1, dist);
         me.st.vx += dx * pull;
         me.st.vz += dz * pull;
@@ -3208,11 +3662,15 @@
       const me = this.me;
       if (!me || me.dead || me.finished || this.state !== 'playing' || !this.canFight()) return;
       if (!msg || msg.by === this.myId) return;
+      const sx = Number.isFinite(msg.x) ? msg.x : me.st.x;
+      const sy = Number.isFinite(msg.y) ? msg.y : me.st.y + 1.1;
+      const sz = Number.isFinite(msg.z) ? msg.z : me.st.z;
+      const hdx = me.st.x - sx, hdy = (me.st.y + 1.1) - sy, hdz = me.st.z - sz;
+      const hlen = Math.hypot(hdx, hdy, hdz) || 1;
+      if (this.lineBlocked({ x: sx, y: sy, z: sz }, { x: hdx / hlen, y: hdy / hlen, z: hdz / hlen }, Math.max(0, hlen - 0.6))) return;
       me.hookPull = {
         by: msg.by || null,
-        x: Number.isFinite(msg.x) ? msg.x : me.st.x,
-        y: Number.isFinite(msg.y) ? msg.y : me.st.y + 1.1,
-        z: Number.isFinite(msg.z) ? msg.z : me.st.z,
+        x: sx, y: sy, z: sz,
         ttl: Math.max(1, Math.min(60, msg.ttl || 32)),
       };
       me.hitFlash = 8;
@@ -3591,6 +4049,7 @@
       const s = this.spawnPoint, st = this.me.st;
       st.x = s.x; st.y = s.y; st.z = s.z;
       st.vx = st.vy = st.vz = 0;
+      this.me.lastSafe = { x: s.x, y: s.y, z: s.z };
       st.ground = false; st.on = null; st.sprint = false; st.kb = true;
       this.me.yaw = s.yaw || 0;
       this.me.pitch = 0;
@@ -3631,7 +4090,7 @@
 
     usePotion() {
       const me = this.me;
-      if (!me || this.state !== 'playing' || me.dead || me.finished) return;
+      if (!me || this.state !== 'playing' || me.dead || me.downed || me.finished) return;
       if (!this.isPvp()) return;
       if ((this.potions || 0) <= 0) { VOX.UI.toast('No potions', '#ff5b5b'); return; }
       const maxHp = this.maxHpOf(me);
@@ -3844,6 +4303,28 @@
     },
 
     isHost() { return !!this.room && this.room.hostId === this.myId; },
+
+    survivalAuthority() {
+      return this.mode !== 'survival' || !this.multiplayer || this.isHost();
+    },
+
+    survivalAliveCount() {
+      if (this.mode !== 'survival') return 0;
+      if (this.survivalAuthority()) {
+        let n = 0;
+        for (let i = 0; i < this.bots.length; i++) if (this.bots[i] && this.bots[i].waveEnemy && !this.bots[i].dead) n++;
+        return n;
+      }
+      let n = 0;
+      this.remotes.forEach((e) => { if (e && e.ghost && e.waveEnemy && !e.dead) n++; });
+      return n;
+    },
+
+    survivalGhostList() {
+      const list = [];
+      this.remotes.forEach((e) => { if (e && e.ghost && e.waveEnemy) list.push(e); });
+      return list;
+    },
 
     roomCodeFromLocation() {
       const raw = new URLSearchParams(global.location.search).get('room') || (global.location.hash || '').replace(/^#/, '');
@@ -4214,7 +4695,12 @@
         this.survival.prepLeft = SURVIVAL_PREP;
         this.survival.active = false;
         this.survival.wave = 0;
-        VOX.UI.toast('Prep time: build your fort!', '#35e0e8');
+        this.survival.complete = false;
+        this.survival.failed = false;
+        this.survivalNetAcc = 0;
+        this.lastSurvivalSync = 0;
+        if (this.survivalAuthority()) VOX.UI.toast('Prep time: build your fort!', '#35e0e8');
+        if (this.multiplayer && this.isHost()) this.broadcastSurvivalSync(true);
       }
       this.buildHud(performance.now());
       VOX.UI.updateHUD(this);
@@ -4271,6 +4757,12 @@
         return;
       }
       if (t === 'state') { this.onRemoteState(msg); return; }
+      if (t === 'survival_sync') { this.onSurvivalSync(msg); return; }
+      if (t === 'survival_bots') { this.onSurvivalBots(msg); return; }
+      if (t === 'survival_bot_hp') { this.onSurvivalBotHp(msg); return; }
+      if (t === 'survival_hit') { this.onSurvivalHit(msg); return; }
+      if (t === 'survival_revive_req') { this.onSurvivalReviveReq(msg); return; }
+      if (t === 'survival_revive') { this.onSurvivalRevive(msg); return; }
       if (t === 'hit') {
         if (msg.victim === this.myId) this.receiveHit(msg);
         return;
@@ -4360,7 +4852,7 @@
         return;
       }
       if (t === 'room_closed') {
-        VOX.UI.toast('Room is not accepting players', '#ff5b5b');
+        VOX.UI.toast(msg.reason === 'host_left' ? 'Host ended the match' : 'Room is not accepting players', '#ff5b5b');
         this.leaveRoom();
         return;
       }
@@ -4383,20 +4875,28 @@
       const e = this.remotes.get(id);
       if (!e) return;
       if (msg.dead !== undefined) e.dead = !!msg.dead;
+      if (Number.isFinite(msg.dx) && Number.isFinite(msg.dy) && Number.isFinite(msg.dz)) {
+        e.deathPos = { x: msg.dx, y: msg.dy, z: msg.dz };
+      }
+      if (Number.isFinite(msg.sx) && Number.isFinite(msg.sy) && Number.isFinite(msg.sz)) {
+        e.lastSafe = { x: msg.sx, y: msg.sy, z: msg.sz };
+      }
       if (msg.downed !== undefined) {
         const wasDowned = !!e.downed;
         e.downed = !!msg.downed;
         if (this.mode === 'survival' && this.survival) {
           if (e.downed) {
-            if (!e.deathPos) e.deathPos = { x: e.st.x, y: e.st.y, z: e.st.z };
-            this.survival.downed[id] = e.deathPos;
+            const raw = e.deathPos || { x: e.st.x, y: e.st.y, z: e.st.z };
+            const ground = this.survivalBodyGround(raw, e.lastSafe) || raw;
+            e.deathPos = ground;
+            this.survival.downed[id] = ground;
             if (e.rig) e.rig.root.visible = false;
-            this.spawnDownedBody(id, e.deathPos, this.colorOf(id));
+            this.spawnDownedBody(id, ground, this.colorOf(id));
           } else {
             delete this.survival.downed[id];
             e.deathPos = null;
             this.removeDownedBody(id);
-            if (e.rig) e.rig.root.visible = true;
+            if (e.rig && !e.dead) e.rig.root.visible = true;
           }
         }
         if (this.mode === 'survival' && wasDowned !== e.downed) this.checkSurvivalFail();
@@ -4417,7 +4917,7 @@
       e.block = !!msg.block;
       e.weapon = msg.weapon || 'sword';
       e.st.slideT = msg.slide ? 1 : 0;
-      if (!msg.dead) e.rig.root.visible = true;
+      if (e.rig) e.rig.root.visible = !e.dead && !e.downed;
     },
 
     sendState(now) {
@@ -4431,6 +4931,8 @@
         yaw: me.yaw, pitch: me.pitch, sprint: !!st.sprint, ground: !!st.ground,
         dead: !!me.dead, downed: !!me.downed, hp: Math.max(0, me.hp), cp: me.cp,
         finished: !!me.finished, finishTime: me.finishTime,
+        dx: me.deathPos ? me.deathPos.x : null, dy: me.deathPos ? me.deathPos.y : null, dz: me.deathPos ? me.deathPos.z : null,
+        sx: me.lastSafe ? me.lastSafe.x : null, sy: me.lastSafe ? me.lastSafe.y : null, sz: me.lastSafe ? me.lastSafe.z : null,
         swing: this.swing, block: !!me.block,
         weapon: me.weapon, slide: st.slideT > 0,
       });
@@ -4441,6 +4943,8 @@
         this.room.players = this.room.players.filter((p) => p.id !== id);
         this.room.me = this.room.players.find((p) => p.id === this.myId) || null;
       }
+      this.removeDownedBody(id);
+      if (this.survival && this.survival.downed) delete this.survival.downed[id];
       const e = this.remotes && this.remotes.get(id);
       if (e) {
         if (e.rig) {
@@ -4735,7 +5239,7 @@
           h.time = 'CREATIVE';
         } else if (this.mode === 'survival') {
           const sv = this.survival || {};
-          const alive = this.bots.filter((b) => !b.dead).length;
+          const alive = this.survivalAliveCount();
           if (sv.prepLeft > 0 && !sv.active) {
             h.time = clock(Math.ceil(sv.prepLeft));
             h.scoreText = 'Prep � Wave ' + ((sv.wave || 0) + 1) + '/' + (sv.maxWaves || SURVIVAL_WAVES) + ' � Potions ' + h.potions + '/' + h.potionMax;
@@ -4943,6 +5447,8 @@
         if (this.localRig.setHurtFlash) this.localRig.setHurtFlash(me.hitFlash > 0 ? 1 : 0);
       }
       if (this.remotes) {
+        const shadowLimit = this.settings.quality === 'low' ? 0 : this.settings.quality === 'medium' ? 2 : 4;
+        let shadowUsed = 0;
         this.remotes.forEach((e) => {
           if (!e.rig) return;
           const k = Math.min(1, dt * 16);
@@ -4951,6 +5457,11 @@
           e.cur.z += (e.target.z - e.cur.z) * k;
           e.yaw += angleTo(e.yaw, e.targetYaw || 0) * Math.min(1, dt * 18);
           e.rig.root.position.set(e.cur.x, e.cur.y, e.cur.z);
+          const distSq = (e.cur.x - me.st.x) * (e.cur.x - me.st.x) + (e.cur.z - me.st.z) * (e.cur.z - me.st.z);
+          const shadow = shadowUsed < shadowLimit && !e.dead && distSq < 256;
+          if (shadow) shadowUsed++;
+          if (e.rig.setShadowEnabled) e.rig.setShadowEnabled(shadow);
+          if (e.rig.nameSprite) e.rig.nameSprite.visible = !e.dead && distSq < 900;
           const speed = Math.hypot(e.vx || 0, e.vz || 0) * TPS;
           e.swing = Math.max(0, (e.swing || 0) - dt * 5);
           e.rig.animate(dt, {
@@ -4963,7 +5474,7 @@
           if (e.hitFlash > 0) e.hitFlash--;
           if (!e._labelAt || now - e._labelAt > 400) {
             e._labelAt = now;
-            e.rig.setLabel(e.name, Math.max(0, e.hp), C.MAX_HP);
+            e.rig.setLabel(e.name, Math.max(0, e.hp), e.maxHp || C.MAX_HP);
           }
         });
       }
@@ -5029,6 +5540,11 @@
         this.camera.updateProjectionMatrix();
       }
       if (this.world) this.world.update(dt, this.camera, { x: rp.x, y: rp.y, z: rp.z });
+      this.updateDownedBodies(dt);
+      if (this.renderer.shadowMap.enabled) {
+        this._shadowFrame = (this._shadowFrame || 0) + 1;
+        this.renderer.shadowMap.needsUpdate = this._shadowFrame === 1 || (this._shadowFrame & 1) === 0;
+      }
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
       if (!this.thirdPerson && this.viewmodel && !me.dead) {
