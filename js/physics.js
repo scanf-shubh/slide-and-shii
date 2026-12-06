@@ -68,6 +68,8 @@
       boostT: 0,
       grapple: null,
       kb: true,
+      stun: 0,
+      stunFlash: 0,
       pp: { x, y, z },
     };
   }

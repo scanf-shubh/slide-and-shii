@@ -45,6 +45,7 @@
     this.time = 0;
     this.theme = null;
     this.quality = 'high';
+    this.pointLights = [];
 
     this.hemi = new THREE.HemisphereLight(0xdfefff, 0x44505c, 0.9);
     scene.add(this.hemi);
@@ -187,6 +188,30 @@
       this.hemi.intensity = Math.max(this.hemi.intensity, 0.55);
     }
     if (theme.clouds !== undefined) this.buildClouds(theme.clouds);
+
+    for (let i = 0; i < this.pointLights.length; i++) {
+      this.scene.remove(this.pointLights[i].light);
+    }
+    this.pointLights.length = 0;
+    const lights = theme.pointLights || [];
+    for (let i = 0; i < lights.length; i++) {
+      const p = lights[i];
+      if (!p) continue;
+      const light = new THREE.PointLight(
+        p.color === undefined ? 0xffb060 : p.color,
+        p.intensity === undefined ? 1 : p.intensity,
+        p.distance === undefined ? 18 : p.distance,
+        p.decay === undefined ? 2 : p.decay
+      );
+      light.position.set(p.x || 0, p.y || 0, p.z || 0);
+      this.scene.add(light);
+      this.pointLights.push({
+        light: light,
+        base: light.intensity,
+        flicker: p.flicker || 0,
+        phase: p.phase === undefined ? 0 : p.phase,
+      });
+    }
   };
 
   WorldView.prototype.clear = function () {
@@ -213,6 +238,10 @@
       if (m.geometry) m.geometry.dispose();
     });
     this.dynamic.clear();
+    for (let i = 0; i < this.pointLights.length; i++) {
+      this.scene.remove(this.pointLights[i].light);
+    }
+    this.pointLights.length = 0;
     this.staticBlocks = [];
   };
 
@@ -531,6 +560,12 @@
       const c = this.clouds.children[i];
       c.position.x += c.userData.speed * dt;
       if (c.position.x > 260) c.position.x = -260;
+    }
+    for (let i = 0; i < this.pointLights.length; i++) {
+      const p = this.pointLights[i];
+      if (p.flicker <= 0) continue;
+      const t = this.time * 8 + p.phase;
+      p.light.intensity = p.base * (1 - p.flicker * 0.35 + Math.sin(t) * p.flicker * 0.22 + Math.sin(t * 2.37) * p.flicker * 0.12);
     }
     for (let i = 0; i < this.particles.length; i++) {
       const m = this.particles[i];

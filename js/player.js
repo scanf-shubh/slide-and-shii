@@ -6,6 +6,131 @@
     return Array.isArray(m) ? m.map((x) => x.clone()) : m.clone();
   }
 
+  function makeCanvas(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    return c;
+  }
+
+  function missileCanvas(w, h, base, draw) {
+    const c = makeCanvas(w, h);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, w, h);
+    draw(ctx, w, h);
+    return c;
+  }
+
+  let missileMats = null;
+
+  function missileMaterials() {
+    if (missileMats) return missileMats;
+    const mkTex = (canvas) => {
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.encoding = THREE.sRGBEncoding;
+      return tex;
+    };
+    const caseC = missileCanvas(32, 32, '#2f3b46', (ctx, w, h) => {
+      ctx.fillStyle = '#45535f'; ctx.fillRect(2, 2, w - 6, 5);
+      ctx.fillStyle = '#1c252d'; ctx.fillRect(2, h - 8, w - 4, 5);
+      ctx.fillStyle = '#71818d';
+      for (let x = 4; x < w; x += 7) ctx.fillRect(x, 10, 2, 2);
+      ctx.fillStyle = '#ff8b3d'; ctx.fillRect(5, 15, 7, 3); ctx.fillRect(14, 15, 7, 3);
+      ctx.fillStyle = '#111820'; ctx.fillRect(23, 14, 5, 5);
+      ctx.fillStyle = '#35e0e8'; ctx.fillRect(24, 15, 3, 3);
+    });
+    const barrelC = missileCanvas(32, 32, '#232c35', (ctx, w, h) => {
+      ctx.fillStyle = '#5c6b77'; ctx.fillRect(3, 3, w - 6, 4);
+      ctx.fillStyle = '#0d141a'; ctx.fillRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = '#ff8b3d'; ctx.fillRect(12, 9, 8, 2);
+      ctx.fillStyle = '#35e0e8'; ctx.fillRect(12, 13, 8, 2);
+    });
+    const bodyC = missileCanvas(32, 64, '#c7d2db', (ctx, w, h) => {
+      ctx.fillStyle = '#eef4f8'; ctx.fillRect(0, 0, 5, h);
+      ctx.fillStyle = '#8b98a3'; ctx.fillRect(6, 0, 3, h);
+      ctx.fillStyle = '#ff6b3d'; ctx.fillRect(11, 0, 10, h);
+      ctx.fillStyle = '#d9e2e8'; ctx.fillRect(21, 0, 6, h);
+      ctx.fillStyle = '#7a8791'; ctx.fillRect(27, 0, 5, h);
+      ctx.fillStyle = '#26323b'; ctx.fillRect(11, 10, 10, 4); ctx.fillRect(11, 50, 10, 4);
+      ctx.fillStyle = '#ffe08a'; ctx.fillRect(13, 28, 6, 8);
+      ctx.fillStyle = '#35e0e8'; ctx.fillRect(13, 30, 6, 3);
+      ctx.fillStyle = '#5b6670';
+      for (let y = 4; y < h; y += 12) { ctx.fillRect(22, y, 2, 2); ctx.fillRect(2, y + 5, 2, 2); }
+    });
+    const noseC = missileCanvas(32, 32, '#9aa7b1', (ctx, w, h) => {
+      ctx.fillStyle = '#e9f1f5'; ctx.fillRect(4, 4, w - 8, 5);
+      ctx.fillStyle = '#ff6b3d'; ctx.fillRect(6, 9, w - 12, 6);
+      ctx.fillStyle = '#39444d'; ctx.fillRect(10, 15, 12, 4);
+      ctx.fillStyle = '#232c33'; ctx.fillRect(13, 19, 6, 6);
+      ctx.fillStyle = '#35e0e8'; ctx.fillRect(14, 21, 4, 2);
+    });
+    const finC = missileCanvas(32, 32, '#ff6b3d', (ctx, w, h) => {
+      ctx.fillStyle = '#ffb25e'; ctx.fillRect(0, 0, w, 6);
+      ctx.fillStyle = '#a93b24'; ctx.fillRect(0, h - 6, w, 6);
+      ctx.fillStyle = '#6d2a1b'; ctx.fillRect(4, 8, 3, h - 16);
+      ctx.fillStyle = '#ffd08a'; ctx.fillRect(10, 10, 12, 3);
+    });
+    const glowC = missileCanvas(16, 16, '#35e0e8', (ctx, w, h) => {
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(3, 3, w - 6, h - 6);
+      ctx.fillStyle = '#35e0e8'; ctx.fillRect(1, 1, w - 2, 2); ctx.fillRect(1, h - 3, w - 2, 2);
+    });
+    missileMats = {
+      case: new THREE.MeshLambertMaterial({ map: mkTex(caseC) }),
+      barrel: new THREE.MeshLambertMaterial({ map: mkTex(barrelC) }),
+      body: new THREE.MeshLambertMaterial({ map: mkTex(bodyC) }),
+      nose: new THREE.MeshLambertMaterial({ map: mkTex(noseC) }),
+      fin: new THREE.MeshLambertMaterial({ map: mkTex(finC) }),
+      glow: new THREE.MeshLambertMaterial({ map: mkTex(glowC), emissive: 0x1b8f9a }),
+    };
+    return missileMats;
+  }
+
+  function makeVoxelMissileLauncher() {
+    const g = new THREE.Group();
+    const mat = missileMaterials();
+    const addPart = (w, h, d, x, y, z, m, rx, ry) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+      mesh.position.set(x, y, z);
+      if (rx) mesh.rotation.x = rx;
+      if (ry) mesh.rotation.y = ry;
+      g.add(mesh);
+      return mesh;
+    };
+    addPart(0.28, 0.2, 0.72, 0, 0, -0.22, mat.case);
+    addPart(0.18, 0.14, 0.38, 0, 0.16, -0.18, mat.barrel);
+    addPart(0.12, 0.12, 0.48, -0.085, 0.16, -0.28, mat.barrel);
+    addPart(0.12, 0.12, 0.48, 0.085, 0.16, -0.28, mat.barrel);
+    addPart(0.08, 0.26, 0.1, 0, -0.18, 0.02, mat.case, -0.24);
+    addPart(0.22, 0.06, 0.18, 0, 0.29, -0.02, mat.barrel);
+    addPart(0.06, 0.1, 0.06, 0.17, 0.02, -0.28, mat.glow);
+    addPart(0.06, 0.1, 0.06, -0.17, 0.02, -0.28, mat.glow);
+    return g;
+  }
+
+  function makeMissile() {
+    const g = new THREE.Group();
+    const mat = missileMats || missileMaterials();
+    const addPart = (w, h, d, x, y, z, m, rx) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+      mesh.position.set(x, y, z);
+      if (rx) mesh.rotation.x = rx;
+      g.add(mesh);
+      return mesh;
+    };
+    addPart(0.18, 0.18, 0.62, 0, 0, -0.08, mat.body);
+    addPart(0.22, 0.22, 0.16, 0, 0, -0.47, mat.nose);
+    addPart(0.1, 0.1, 0.14, 0, 0, -0.58, mat.nose);
+    addPart(0.04, 0.24, 0.24, 0, 0, 0.25, mat.fin);
+    addPart(0.24, 0.04, 0.24, 0, 0, 0.25, mat.fin);
+    addPart(0.06, 0.06, 0.1, 0, 0, 0.38, mat.glow);
+    return g;
+  }
+
   function makeVoxelSword(tier = 'diamond') {
     const g = new THREE.Group();
     const colors = {
@@ -261,6 +386,12 @@
     hook.visible = false;
     handAnchor.add(hook);
 
+    const missile = makeVoxelMissileLauncher();
+    missile.rotation.x = Math.PI * 0.42;
+    missile.position.set(0, -0.02, -0.08);
+    missile.visible = false;
+    handAnchor.add(missile);
+
     const heldBlock = new THREE.Mesh(
       new THREE.BoxGeometry(0.26, 0.26, 0.26),
       VOX.Textures.getBlockMaterial(opts.blockType || 'wool_red')
@@ -337,6 +468,7 @@
       spear,
       bow,
       hook,
+      missile,
       heldBlock,
       gapple,
       weapon: 'sword',
@@ -377,6 +509,7 @@
         spear.visible = false;
         bow.visible = false;
         hook.visible = false;
+        missile.visible = false;
         heldBlock.visible = slot === 1;
         gapple.visible = slot === 2;
         if (slot === 0) this.setWeapon(this.weapon || 'sword');
@@ -391,6 +524,7 @@
         spear.visible = this.weapon === 'spear';
         bow.visible = this.weapon === 'bow';
         hook.visible = this.weapon === 'grapple';
+        missile.visible = this.weapon === 'missile';
         heldBlock.visible = false;
         gapple.visible = false;
       },
@@ -460,6 +594,10 @@
             rightArmPivot.rotation.x = 1.02 - s * 0.3;
             rightArmPivot.rotation.y = -0.22;
             rightArmPivot.rotation.z = -0.05;
+          } else if (w === 'missile') {
+            rightArmPivot.rotation.x = 1.08 - s * 0.38;
+            rightArmPivot.rotation.y = -0.18;
+            rightArmPivot.rotation.z = -0.08;
           } else {
             rightArmPivot.rotation.x = 0.4 + s * 1.45;
             rightArmPivot.rotation.y = -s * 0.45;
@@ -469,6 +607,10 @@
           rightArmPivot.rotation.x = 1.02;
           rightArmPivot.rotation.y = -0.22;
           rightArmPivot.rotation.z = -0.05;
+        } else if (w === 'missile') {
+          rightArmPivot.rotation.x = 1.08;
+          rightArmPivot.rotation.y = -0.18;
+          rightArmPivot.rotation.z = -0.08;
         } else if (w === 'grapple') {
           rightArmPivot.rotation.x = 0.95 + (ground ? 0 : 0.12);
           rightArmPivot.rotation.y = -0.08;
@@ -528,6 +670,12 @@
     hook.visible = false;
     holder.add(hook);
 
+    const missile = makeVoxelMissileLauncher();
+    missile.position.set(-0.04, 0.13, -0.3);
+    missile.rotation.set(0.24, 0.18, -0.08);
+    missile.visible = false;
+    holder.add(missile);
+
     const blockMesh = new THREE.Mesh(
       new THREE.BoxGeometry(0.28, 0.28, 0.28),
       VOX.Textures.getBlockMaterial('wool_red')
@@ -560,6 +708,7 @@
         spear.visible = this.weapon === 'spear';
         bow.visible = this.weapon === 'bow';
         hook.visible = this.weapon === 'grapple';
+        missile.visible = this.weapon === 'missile';
         blockMesh.visible = false;
         gapple.visible = false;
       },
@@ -568,6 +717,7 @@
         spear.visible = false;
         bow.visible = false;
         hook.visible = false;
+        missile.visible = false;
         blockMesh.visible = slot === 1;
         gapple.visible = slot === 2;
         if (slot === 0) this.setWeapon(this.weapon || 'sword');
@@ -598,13 +748,14 @@
           const spear = this.weapon === 'spear';
           const bow = this.weapon === 'bow';
           const hook = this.weapon === 'grapple';
+          const missile = this.weapon === 'missile';
           holder.position.set(
-            0.34 + bobX - sw * (spear ? 0.28 : bow ? 0.1 : 0.16),
-            -0.34 + bobY - sw * (spear ? 0.02 : 0.06) + (slide ? 0.18 : 0),
-            -0.54 - sw * (spear ? 0.24 : bow ? 0.08 : 0.14)
+            0.34 + bobX - sw * (spear ? 0.28 : missile ? 0.12 : bow ? 0.1 : 0.16),
+            -0.34 + bobY - sw * (spear ? 0.02 : missile ? 0.08 : 0.06) + (slide ? 0.18 : 0),
+            -0.54 - sw * (spear ? 0.24 : missile ? 0.12 : bow ? 0.08 : 0.14)
           );
           holder.rotation.set(
-            (spear ? -0.35 : bow ? -0.08 : hook ? -0.18 : -sw * 1.15) + (sprint ? 0.18 : 0) + (slide ? 0.28 : 0),
+            (spear ? -0.35 : missile ? -0.16 : bow ? -0.08 : hook ? -0.18 : -sw * 1.15) + (sprint ? 0.18 : 0) + (slide ? 0.28 : 0),
             sw * 0.45,
             sw * 0.35
           );
@@ -619,6 +770,8 @@
     makeVoxelSword,
     makeVoxelSpear,
     makeVoxelBow,
+    makeVoxelMissileLauncher,
+    makeMissile,
     makeArrow,
     makeGrappleHook,
   };

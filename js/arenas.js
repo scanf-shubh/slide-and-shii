@@ -18,6 +18,39 @@
       mover: { axis: axis, amp: amp, speed: speed, phase: phase || 0, bx: x, by: y, bz: z },
     });
   }
+  function segments(a0, a1, gaps) {
+    const gs = (gaps || []).slice().sort((p, q) => p[0] - q[0]);
+    const out = [];
+    let cur = a0;
+    for (let i = 0; i < gs.length; i++) {
+      const s = Math.max(a0, Math.min(a1, gs[i][0]));
+      const e = Math.max(a0, Math.min(a1, gs[i][1]));
+      if (e <= cur) continue;
+      if (s > cur) out.push([cur, s]);
+      cur = e;
+    }
+    if (cur < a1) out.push([cur, a1]);
+    return out;
+  }
+  function wallRun(b, alongX, fixed, a0, a1, yTop, height, thickness, t, gaps) {
+    const ps = segments(a0, a1, gaps);
+    for (let i = 0; i < ps.length; i++) {
+      const s = ps[i][0], e = ps[i][1];
+      if (e - s < 0.02) continue;
+      if (alongX) b.push({ x: (s + e) / 2, y: yTop, z: fixed, w: e - s, d: thickness, th: height, t: t });
+      else b.push({ x: fixed, y: yTop, z: (s + e) / 2, w: thickness, d: e - s, th: height, t: t });
+    }
+  }
+  function lintel(b, alongX, fixed, a0, a1, yTop, height, thickness, t) {
+    if (alongX) b.push({ x: (a0 + a1) / 2, y: yTop, z: fixed, w: a1 - a0, d: thickness, th: height, t: t });
+    else b.push({ x: fixed, y: yTop, z: (a0 + a1) / 2, w: thickness, d: a1 - a0, th: height, t: t });
+  }
+  function floorRing(b, y, t) {
+    b.push({ x: 0, y: y, z: -36, w: 96, d: 24, th: 1, t: t });
+    b.push({ x: 0, y: y, z: 36, w: 96, d: 24, th: 1, t: t });
+    b.push({ x: -33, y: y, z: 0, w: 30, d: 48, th: 1, t: t });
+    b.push({ x: 33, y: y, z: 0, w: 30, d: 48, th: 1, t: t });
+  }
 
   const field = {
     id: 'field', name: 'Endless Field', mode: 'pvp', allowBuild: false, noEnclose: true,
@@ -422,6 +455,737 @@
     },
   };
 
+  const ravenhold = {
+    id: 'ravenhold', name: 'Ravenhold Castle', mode: 'pvp', allowBuild: true, noEnclose: true, isNew: true,
+    desc: 'A sunlit five-floor gothic fortress of pale stone and warm timber, with a grand courtyard, halls, chambers, crypts, stair towers and outer balconies.',
+    skyTop: '#3f8fe0', skyBot: '#d9f0ff', fogColor: 0xd9f0ff,
+    theme: {
+      skyTop: '#3f8fe0', skyBottom: '#d9f0ff', fog: 0xd9f0ff, fogNear: 90, fogFar: 320,
+      hemiSky: 0xeaf6ff, hemiGround: 0x6b7a5a, hemiIntensity: 1.05, sunColor: 0xfff5dc, sunIntensity: 1.25,
+      clouds: 14, night: false,
+      pointLights: [
+        { x: 0, y: 5.4, z: 0, color: 0xffc27a, intensity: 0.7, distance: 16, flicker: 0.16, phase: 0.4 },
+        { x: -24, y: 4.6, z: -38, color: 0xffc98a, intensity: 0.55, distance: 14, flicker: 0.12, phase: 1.1 },
+        { x: 24, y: 4.6, z: -38, color: 0xffc27a, intensity: 0.5, distance: 13, flicker: 0.1, phase: 2.2 },
+        { x: -24, y: 4.6, z: 38, color: 0xffc98a, intensity: 0.5, distance: 13, flicker: 0.12, phase: 3.3 },
+        { x: 24, y: 4.6, z: 38, color: 0xffc27a, intensity: 0.5, distance: 13, flicker: 0.1, phase: 4.4 },
+        { x: 20, y: 11.6, z: 0, color: 0xffd59a, intensity: 0.5, distance: 13, flicker: 0.08, phase: 5.1 },
+        { x: -20, y: 11.6, z: 0, color: 0xffd59a, intensity: 0.5, distance: 13, flicker: 0.08, phase: 0.9 },
+        { x: 24, y: 18.6, z: 38, color: 0xd8e8ff, intensity: 0.42, distance: 12, flicker: 0.04, phase: 1.8 },
+        { x: -24, y: 18.6, z: -38, color: 0xffc98a, intensity: 0.5, distance: 13, flicker: 0.09, phase: 2.7 },
+        { x: 0, y: 25.6, z: 38, color: 0xffc98a, intensity: 0.48, distance: 13, flicker: 0.1, phase: 3.9 },
+        { x: 0, y: 25.6, z: -26, color: 0xd8e8ff, intensity: 0.4, distance: 12, flicker: 0.03, phase: 4.8 },
+        { x: 20, y: 32.6, z: 0, color: 0xffd59a, intensity: 0.46, distance: 13, flicker: 0.07, phase: 5.7 },
+      ],
+    },
+    voidY: -28,
+    spawns: [
+      { x: 0, y: 0.02, z: -60, yaw: 0, team: 'blue' },
+      { x: 0, y: 0.02, z: 60, yaw: Math.PI, team: 'red' },
+      { x: 60, y: 0.02, z: 0, yaw: Math.PI / 2, team: 'green' },
+      { x: -60, y: 0.02, z: 0, yaw: -Math.PI / 2, team: 'yellow' },
+      { x: 10, y: 0.02, z: -60, yaw: 0, team: 'blue' },
+      { x: -10, y: 0.02, z: 60, yaw: Math.PI, team: 'red' },
+      { x: 60, y: 0.02, z: 10, yaw: Math.PI / 2, team: 'green' },
+      { x: -60, y: 0.02, z: -10, yaw: -Math.PI / 2, team: 'yellow' },
+      { x: 20, y: 7.02, z: 0, yaw: -Math.PI / 2, team: 'blue' },
+      { x: -20, y: 7.02, z: 0, yaw: Math.PI / 2, team: 'red' },
+      { x: 0, y: 7.02, z: 26, yaw: Math.PI, team: 'green' },
+      { x: 0, y: 7.02, z: -26, yaw: 0, team: 'yellow' },
+    ],
+    build() {
+      const b = [];
+      const levels = [0, 7, 14, 21, 28];
+      const roofY = 35;
+
+      box(b, 0, 0, 0, 124, 124, 1, 'sandstone');
+      box(b, 0, 0.04, 0, 36, 48, 0.04, 'stone_brick');
+      box(b, 0, 0.03, -36, 5.4, 24, 0.03, 'light_planks');
+      box(b, 0, 0.03, 36, 5.4, 24, 0.03, 'light_planks');
+      box(b, -36, 0.03, 0, 24, 5.4, 0.03, 'light_planks');
+      box(b, 36, 0.03, 0, 24, 5.4, 0.03, 'light_planks');
+
+      const gateGap = [-3, 3];
+      wallRun(b, true, -49, -50, 50, 7, 7, 2, 'stone_brick', [gateGap]);
+      wallRun(b, true, 49, -50, 50, 7, 7, 2, 'stone_brick', [gateGap]);
+      wallRun(b, false, -49, -48, 48, 7, 7, 2, 'stone_brick', [gateGap]);
+      wallRun(b, false, 49, -48, 48, 7, 7, 2, 'stone_brick', [gateGap]);
+      wallRun(b, true, -50.6, -50, 50, 1.2, 1.2, 1.2, 'sandstone', [gateGap]);
+      wallRun(b, true, 50.6, -50, 50, 1.2, 1.2, 1.2, 'sandstone', [gateGap]);
+      wallRun(b, false, -50.6, -48, 48, 1.2, 1.2, 1.2, 'sandstone', [gateGap]);
+      wallRun(b, false, 50.6, -48, 48, 1.2, 1.2, 1.2, 'sandstone', [gateGap]);
+      lintel(b, true, -49, -3, 3, 7, 2, 2, 'stone_brick');
+      lintel(b, true, 49, -3, 3, 7, 2, 2, 'stone_brick');
+      lintel(b, false, -49, -3, 3, 7, 2, 2, 'stone_brick');
+      lintel(b, false, 49, -3, 3, 7, 2, 2, 'stone_brick');
+
+      const gates = [
+        { alongX: true, fixed: -49, out: -1 },
+        { alongX: true, fixed: 49, out: 1 },
+        { alongX: false, fixed: -49, out: -1 },
+        { alongX: false, fixed: 49, out: 1 },
+      ];
+      gates.forEach((g) => {
+        for (const run of [-4.5, 4.5]) {
+          const tx = g.alongX ? run : g.fixed + g.out * 2;
+          const tz = g.alongX ? g.fixed + g.out * 2 : run;
+          box(b, tx, 14, tz, 2, 2, 14, 'sandstone');
+          box(b, tx, 13.65, tz, 2.3, 2.3, 0.35, 'light_log');
+          box(b, tx, 15.3, tz, 2.4, 2.4, 1.3, 'quartz');
+          box(b, tx, 16.1, tz, 1.1, 1.1, 0.8, 'glowstone');
+          box(b, tx, 19.5, tz, 1.5, 1.5, 3.4, 'light_log');
+          box(b, tx, 20.1, tz, 1.9, 1.9, 0.6, 'stone_brick');
+          box(b, tx, 20.9, tz, 0.7, 0.7, 0.8, 'quartz');
+          box(b, tx, 21.5, tz, 0.4, 0.4, 0.6, 'gold');
+        }
+      });
+
+      const balconySpecs = [
+        { side: 'south', run: -20, y: 7 },
+        { side: 'east', run: 20, y: 14 },
+        { side: 'north', run: 20, y: 21 },
+        { side: 'west', run: -20, y: 28 },
+      ];
+      const sideInfo = (side) => {
+        if (side === 'north') return { alongX: true, fixed: -49, out: -1, a0: -50, a1: 50 };
+        if (side === 'south') return { alongX: true, fixed: 49, out: 1, a0: -50, a1: 50 };
+        if (side === 'east') return { alongX: false, fixed: 49, out: 1, a0: -48, a1: 48 };
+        return { alongX: false, fixed: -49, out: -1, a0: -48, a1: 48 };
+      };
+      const balconyFor = (side, y) => {
+        for (let i = 0; i < balconySpecs.length; i++) {
+          if (balconySpecs[i].side === side && balconySpecs[i].y === y) return balconySpecs[i];
+        }
+        return null;
+      };
+
+      for (let li = 1; li < levels.length; li++) {
+        const y = levels[li];
+        for (const side of ['north', 'south', 'east', 'west']) {
+          const info = sideInfo(side);
+          const bal = balconyFor(side, y);
+          const gaps = bal ? [[bal.run - 1.5, bal.run + 1.5]] : [];
+          wallRun(b, info.alongX, info.fixed, info.a0, info.a1, y + 2.7, 2.7, 2, 'stone_brick', gaps);
+          wallRun(b, info.alongX, info.fixed, info.a0, info.a1, y + 6.1, 0.35, 2.3, 'sandstone');
+          wallRun(b, info.alongX, info.fixed, info.a0, info.a1, y + 7, 1.3, 2, 'stone_brick');
+          for (let a = -44; a <= 44; a += 8) {
+            if (bal && Math.abs(a - bal.run) < 2.5) continue;
+            if (info.alongX) box(b, a, y + 5.7, info.fixed, 1, 2, 3, 'light_log');
+            else box(b, info.fixed, y + 5.7, a, 2, 1, 3, 'light_log');
+          }
+        }
+      }
+
+      balconySpecs.forEach((spec) => {
+        const info = sideInfo(spec.side);
+        const y = spec.y;
+        const bx = info.alongX ? spec.run : info.fixed + info.out * 2.5;
+        const bz = info.alongX ? info.fixed + info.out * 2.5 : spec.run;
+        if (info.alongX) {
+          box(b, bx, y, bz, 8, 3, 0.4, 'light_planks');
+          box(b, bx, y + 1.1, info.fixed + info.out * 4, 8, 0.4, 1.1, 'sandstone');
+          box(b, bx - 4, y + 1.1, bz, 0.4, 3, 1.1, 'sandstone');
+          box(b, bx + 4, y + 1.1, bz, 0.4, 3, 1.1, 'sandstone');
+          box(b, bx - 2.5, y - 0.55, info.fixed + info.out * 1.1, 1.2, 1.2, 0.55, 'light_log');
+          box(b, bx + 2.5, y - 0.55, info.fixed + info.out * 1.1, 1.2, 1.2, 0.55, 'light_log');
+        } else {
+          box(b, bx, y, bz, 3, 8, 0.4, 'light_planks');
+          box(b, info.fixed + info.out * 4, y + 1.1, bz, 0.4, 8, 1.1, 'sandstone');
+          box(b, bx, y + 1.1, bz - 4, 3, 0.4, 1.1, 'sandstone');
+          box(b, bx, y + 1.1, bz + 4, 3, 0.4, 1.1, 'sandstone');
+          box(b, info.fixed + info.out * 1.1, y - 0.55, bz - 2.5, 1.2, 1.2, 0.55, 'light_log');
+          box(b, info.fixed + info.out * 1.1, y - 0.55, bz + 2.5, 1.2, 1.2, 0.55, 'light_log');
+        }
+      });
+
+      const tower = (cx, cz) => {
+        box(b, cx, 10, cz, 12, 12, 10, 'stone_brick');
+        box(b, cx, 14, cz, 12.3, 12.3, 0.4, 'sandstone');
+        box(b, cx, 21, cz, 12.3, 12.3, 0.4, 'sandstone');
+        box(b, cx, 28, cz, 12.3, 12.3, 0.4, 'sandstone');
+        box(b, cx, 35, cz, 12.3, 12.3, 0.4, 'sandstone');
+        box(b, cx, 38, cz, 12, 12, 28, 'sandstone');
+        box(b, cx, 44, cz, 12, 12, 6, 'stone_brick');
+        box(b, cx, 48, cz, 6, 6, 4, 'light_log');
+        box(b, cx, 51, cz, 4, 4, 3, 'light_log');
+        box(b, cx, 54, cz, 2, 2, 3, 'quartz');
+        box(b, cx, 55, cz, 1.2, 1.2, 1, 'gold');
+        [[-4.5, -4.5], [4.5, -4.5], [-4.5, 4.5], [4.5, 4.5]].forEach(([dx, dz]) => {
+          box(b, cx + dx, 48, cz + dz, 2, 2, 4, 'quartz');
+        });
+        const faces = [
+          [cx + 6.05, cz - 2.5, 0.3, 1.0], [cx + 6.05, cz + 2.5, 0.3, 1.0],
+          [cx - 6.05, cz - 2.5, 0.3, 1.0], [cx - 6.05, cz + 2.5, 0.3, 1.0],
+          [cx - 2.5, cz + 6.05, 1.0, 0.3], [cx + 2.5, cz + 6.05, 1.0, 0.3],
+          [cx - 2.5, cz - 6.05, 1.0, 0.3], [cx + 2.5, cz - 6.05, 1.0, 0.3],
+        ];
+        faces.forEach(([fx, fz, fw, fd]) => {
+          box(b, fx, 20, fz, fw, fd, 1.4, 'glowstone');
+          box(b, fx, 31, fz, fw, fd, 1.4, 'glowstone');
+        });
+      };
+      tower(-56, -56);
+      tower(56, -56);
+      tower(-56, 56);
+      tower(56, 56);
+
+      for (const x of [-32, -16, 16, 32]) {
+        box(b, x, 28, -50.9, 1.2, 1.8, 28, 'sandstone');
+        box(b, x, 30, -50.9, 1.4, 1.4, 2, 'stone_brick');
+        box(b, x, 28, 50.9, 1.2, 1.8, 28, 'sandstone');
+        box(b, x, 30, 50.9, 1.4, 1.4, 2, 'stone_brick');
+      }
+      for (const z of [-32, -16, 16, 32]) {
+        box(b, -50.9, 28, z, 1.8, 1.2, 28, 'sandstone');
+        box(b, -50.9, 30, z, 1.4, 1.4, 2, 'stone_brick');
+        box(b, 50.9, 28, z, 1.8, 1.2, 28, 'sandstone');
+        box(b, 50.9, 30, z, 1.4, 1.4, 2, 'stone_brick');
+      }
+
+      for (let x = -45; x <= 45; x += 10) {
+        box(b, x, 36.5, -49, 5, 2, 1.5, 'stone_brick');
+        box(b, x, 36.5, 49, 5, 2, 1.5, 'stone_brick');
+      }
+      for (let z = -43; z <= 43; z += 10) {
+        box(b, 49, 36.5, z, 2, 5, 1.5, 'stone_brick');
+        box(b, -49, 36.5, z, 2, 5, 1.5, 'stone_brick');
+      }
+      for (const yb of [13.5, 20.5, 27.5, 34.5]) {
+        wallRun(b, true, -49.2, -50, 50, yb, 0.4, 2.4, 'sandstone');
+        wallRun(b, true, 49.2, -50, 50, yb, 0.4, 2.4, 'sandstone');
+        wallRun(b, false, -49.2, -48, 48, yb, 0.4, 2.4, 'sandstone');
+        wallRun(b, false, 49.2, -48, 48, yb, 0.4, 2.4, 'sandstone');
+      }
+      for (const [x, z] of [[0, -36], [0, 36], [-36, 0], [36, 0]]) {
+        box(b, x, 38.2, z, 4.5, 4.5, 3.2, 'light_planks');
+        box(b, x, 39.2, z, 5.1, 5.1, 1.0, 'stone_brick');
+        box(b, x, 39.9, z, 3.4, 3.4, 0.7, 'sandstone');
+        box(b, x, 40.4, z, 1.8, 1.8, 0.5, 'glowstone');
+        box(b, x, 41.5, z, 1.2, 1.2, 1.1, 'light_log');
+        box(b, x, 42.3, z, 0.5, 0.5, 0.8, 'gold');
+      }
+
+      wallRun(b, false, -3, -48, -28, 6, 6, 0.6, 'stone_brick', [[-39.5, -36.5]]);
+      wallRun(b, false, 3, -48, -28, 6, 6, 0.6, 'stone_brick', [[-39.5, -36.5]]);
+      wallRun(b, false, -3, 28, 48, 6, 6, 0.6, 'stone_brick', [[36.5, 39.5]]);
+      wallRun(b, false, 3, 28, 48, 6, 6, 0.6, 'stone_brick', [[36.5, 39.5]]);
+      wallRun(b, true, -3, 28, 48, 6, 6, 0.6, 'stone_brick', [[36.5, 39.5]]);
+      wallRun(b, true, 3, 28, 48, 6, 6, 0.6, 'stone_brick', [[36.5, 39.5]]);
+      wallRun(b, true, -3, -48, -28, 6, 6, 0.6, 'stone_brick', [[-39.5, -36.5]]);
+      wallRun(b, true, 3, -48, -28, 6, 6, 0.6, 'stone_brick', [[-39.5, -36.5]]);
+      lintel(b, false, -3, -39.5, -36.5, 6, 3.2, 0.6, 'light_log');
+      lintel(b, false, 3, -39.5, -36.5, 6, 3.2, 0.6, 'light_log');
+      lintel(b, false, -3, 36.5, 39.5, 6, 3.2, 0.6, 'light_log');
+      lintel(b, false, 3, 36.5, 39.5, 6, 3.2, 0.6, 'light_log');
+      lintel(b, true, -3, 36.5, 39.5, 6, 3.2, 0.6, 'light_log');
+      lintel(b, true, 3, 36.5, 39.5, 6, 3.2, 0.6, 'light_log');
+      lintel(b, true, -3, -39.5, -36.5, 6, 3.2, 0.6, 'light_log');
+      lintel(b, true, 3, -39.5, -36.5, 6, 3.2, 0.6, 'light_log');
+
+      for (const g of gates) {
+        const inDir = -Math.sign(g.fixed);
+        for (const d of [3, 10, 17]) {
+          const p = g.fixed + inDir * d;
+          if (g.alongX) {
+            box(b, 0, 5.9, p, 6, 0.5, 0.5, 'light_log');
+            box(b, 0, 5.35, p, 0.5, 0.5, 0.45, 'glowstone');
+          } else {
+            box(b, p, 5.9, 0, 0.5, 6, 0.5, 'light_log');
+            box(b, p, 5.35, 0, 0.5, 0.5, 0.45, 'glowstone');
+          }
+        }
+      }
+
+      for (let li = 1; li < levels.length; li++) floorRing(b, levels[li], 'light_planks');
+      floorRing(b, roofY, 'stone_brick');
+      for (let li = 1; li < levels.length; li++) {
+        const y = levels[li];
+        box(b, 0, y + 0.04, -24.2, 35.2, 0.4, 0.04, 'sandstone');
+        box(b, 0, y + 0.04, 24.2, 35.2, 0.4, 0.04, 'sandstone');
+        box(b, -18.2, y + 0.04, 0, 0.4, 48, 0.04, 'sandstone');
+        box(b, 18.2, y + 0.04, 0, 0.4, 48, 0.04, 'sandstone');
+      }
+
+      const doorGapsX = [[-25.5, -22.5], [22.5, 25.5]];
+      for (let li = 0; li < levels.length; li++) {
+        const y = levels[li];
+        const wallTop = y + 6;
+        const northGaps = doorGapsX.slice();
+        const southGaps = doorGapsX.slice();
+        const eastGaps = [[-15.5, -12.5], [12.5, 15.5]];
+        const westGaps = [[-15.5, -12.5], [12.5, 15.5]];
+        if (y === 0) {
+          northGaps.push(gateGap);
+          southGaps.push(gateGap);
+          eastGaps.push(gateGap);
+          westGaps.push(gateGap);
+        }
+        wallRun(b, true, -28, -48, 48, wallTop, 6, 0.8, 'stone_brick', northGaps);
+        wallRun(b, true, 28, -48, 48, wallTop, 6, 0.8, 'stone_brick', southGaps);
+        wallRun(b, false, -22, -27.6, 27.6, wallTop, 6, 0.8, 'stone_brick', westGaps);
+        wallRun(b, false, 22, -27.6, 27.6, wallTop, 6, 0.8, 'stone_brick', eastGaps);
+        doorGapsX.forEach(([s, e]) => {
+          lintel(b, true, -28, s, e, wallTop, 3.2, 0.8, 'light_log');
+          lintel(b, true, 28, s, e, wallTop, 3.2, 0.8, 'light_log');
+        });
+        eastGaps.forEach(([s, e]) => {
+          if (s === -15.5 || s === 12.5) {
+            lintel(b, false, -22, s, e, wallTop, 3.2, 0.8, 'light_log');
+            lintel(b, false, 22, s, e, wallTop, 3.2, 0.8, 'light_log');
+          }
+        });
+        if (y === 0) {
+          lintel(b, true, -28, -3, 3, wallTop, 1.2, 0.8, 'stone_brick');
+          lintel(b, true, 28, -3, 3, wallTop, 1.2, 0.8, 'stone_brick');
+          lintel(b, false, -22, -3, 3, wallTop, 1.2, 0.8, 'stone_brick');
+          lintel(b, false, 22, -3, 3, wallTop, 1.2, 0.8, 'stone_brick');
+        }
+        if (y > 0) {
+          wallRun(b, false, 0, -48, -28.4, wallTop, 6, 0.8, 'stone_brick', [[-39.5, -36.5]]);
+          wallRun(b, false, 0, 28.4, 48, wallTop, 6, 0.8, 'stone_brick', [[36.5, 39.5]]);
+          wallRun(b, true, 0, 22.4, 48, wallTop, 6, 0.8, 'stone_brick', [[33.5, 36.5]]);
+          wallRun(b, true, 0, -48, -22.4, wallTop, 6, 0.8, 'stone_brick', [[-36.5, -33.5]]);
+          lintel(b, false, 0, -39.5, -36.5, wallTop, 3.2, 0.8, 'light_log');
+          lintel(b, false, 0, 36.5, 39.5, wallTop, 3.2, 0.8, 'light_log');
+          lintel(b, true, 0, 33.5, 36.5, wallTop, 3.2, 0.8, 'light_log');
+          lintel(b, true, 0, -36.5, -33.5, wallTop, 3.2, 0.8, 'light_log');
+        }
+      }
+
+      for (let i = 1; i <= 14; i++) {
+        box(b, -16, i * 0.5, 10 + i - 0.5, 4, 1, 0.5, 'light_planks');
+        box(b, 4 + i - 0.5, 7 + i * 0.5, 22, 1, 4, 0.5, 'sandstone');
+        box(b, 16, 14 + i * 0.5, -10 - i + 0.5, 4, 1, 0.5, 'light_planks');
+        box(b, -4 - i + 0.5, 21 + i * 0.5, -22, 1, 4, 0.5, 'sandstone');
+      }
+      for (const [x, z] of [[-12, -12], [12, -12], [-12, 12], [12, 12]]) {
+        for (let li = 0; li < levels.length; li++) {
+          const y = levels[li];
+          box(b, x, y + 0.5, z, 1.2, 1.2, 0.5, 'stone_brick');
+          box(b, x, y + 5.4, z, 0.8, 0.8, 4.9, 'light_log');
+          box(b, x, y + 6, z, 1.2, 1.2, 0.6, 'gold');
+        }
+      }
+      for (let li = 0; li < levels.length; li++) {
+        const y = levels[li];
+        box(b, 0, y + 6.6, -12, 22.8, 1.0, 0.6, 'light_log');
+        box(b, 0, y + 6.6, 12, 22.8, 1.0, 0.6, 'light_log');
+        box(b, -12, y + 6.6, 0, 1.0, 22.8, 0.6, 'light_log');
+        box(b, 12, y + 6.6, 0, 1.0, 22.8, 0.6, 'light_log');
+        const colors = ['wool_red', 'wool_blue', 'wool_white', 'wool_yellow'];
+        const sides = [
+          [0, -12, 2.2, 0.16],
+          [0, 12, 2.2, 0.16],
+          [-12, 0, 0.16, 2.2],
+          [12, 0, 0.16, 2.2],
+        ];
+        sides.forEach(([sx, sz, w, d], i) => {
+          box(b, sx, y + 5.2, sz, w, d, 1.4, colors[(li + i) % colors.length]);
+          if (w > d) box(b, sx, y + 5.35, sz, w + 0.4, 0.2, 0.15, 'gold');
+          else box(b, sx, y + 5.35, sz, 0.2, d + 0.4, 0.15, 'gold');
+          box(b, sx, y + 6.0, sz, 0.12, 0.12, 0.65, 'gold');
+        });
+      }
+
+      box(b, 0, 0.5, 0, 12, 12, 0.5, 'sandstone');
+      box(b, 0, 0.55, 0, 8, 8, 0.25, 'water');
+      box(b, 0, 0.75, -5.6, 12, 0.8, 0.25, 'quartz');
+      box(b, 0, 0.75, 5.6, 12, 0.8, 0.25, 'quartz');
+      box(b, -5.6, 0.75, 0, 0.8, 10.4, 0.25, 'quartz');
+      box(b, 5.6, 0.75, 0, 0.8, 10.4, 0.25, 'quartz');
+      box(b, 0, 6, 0, 2, 2, 5.5, 'stone_brick');
+      box(b, 0, 7.2, 0, 1.4, 1.4, 1.2, 'gold');
+      box(b, 0, 8.2, 0, 1.2, 1.2, 1.0, 'quartz');
+      box(b, 0, 8.6, 0, 1.8, 0.4, 0.4, 'gold');
+      box(b, 0, 8.6, 0, 0.4, 1.8, 0.4, 'gold');
+      box(b, 0, 9.4, 0, 1.0, 1.0, 0.8, 'glowstone');
+      for (const [x, z] of [[-10, -16], [10, -16], [-10, 16], [10, 16]]) {
+        box(b, x, 0.9, z, 1.0, 1.0, 0.9, 'stone_brick');
+        box(b, x, 1.15, z, 1.3, 1.3, 0.25, 'gold');
+        box(b, x, 1.55, z, 0.7, 0.7, 0.4, 'glowstone');
+      }
+      for (const [x, z] of [[-8, -8], [8, -8], [-8, 8], [8, 8]]) {
+        box(b, x, 0.45, z, 1.8, 1.8, 0.45, 'light_planks');
+        box(b, x, 0.8, z, 1.3, 1.3, 0.35, 'leaves');
+      }
+
+      const outerVec = (cx, cz) => Math.abs(cz) > 30
+        ? { x: 0, z: Math.sign(cz) }
+        : { x: Math.sign(cx), z: 0 };
+      const rug = (cx, cz, y, w, d, t) => box(b, cx, y + 0.035, cz, w, d, 0.035, t || 'wool_red');
+      const table = (cx, cz, y, axis, len, wide) => {
+        const w = axis === 'x' ? len : wide;
+        const d = axis === 'x' ? wide : len;
+        box(b, cx, y + 1, cz, w, d, 0.25, 'light_planks');
+        const lx = axis === 'x' ? len / 2 - 0.7 : wide / 2 - 0.5;
+        const lz = axis === 'x' ? wide / 2 - 0.5 : len / 2 - 0.7;
+        box(b, cx - lx, y + 0.8, cz - lz, 0.35, 0.35, 0.8, 'light_log');
+        box(b, cx + lx, y + 0.8, cz - lz, 0.35, 0.35, 0.8, 'light_log');
+        box(b, cx - lx, y + 0.8, cz + lz, 0.35, 0.35, 0.8, 'light_log');
+        box(b, cx + lx, y + 0.8, cz + lz, 0.35, 0.35, 0.8, 'light_log');
+        if (axis === 'x') {
+          box(b, cx, y + 0.55, cz - wide / 2 - 1.0, len, 0.7, 0.55, 'light_planks');
+          box(b, cx, y + 0.55, cz + wide / 2 + 1.0, len, 0.7, 0.55, 'light_planks');
+        } else {
+          box(b, cx - wide / 2 - 1.0, y + 0.55, cz, 0.7, len, 0.55, 'light_planks');
+          box(b, cx + wide / 2 + 1.0, y + 0.55, cz, 0.7, len, 0.55, 'light_planks');
+        }
+      };
+      const brazier = (cx, cz, y) => {
+        box(b, cx, y + 0.9, cz, 0.9, 0.9, 0.9, 'stone_brick');
+        box(b, cx, y + 1.1, cz, 1.3, 1.3, 0.2, 'gold');
+        box(b, cx, y + 1.55, cz, 0.7, 0.7, 0.45, 'glowstone');
+      };
+      const chandelier = (cx, cz, y) => {
+        box(b, cx, y + 6, cz, 0.18, 0.18, 1.2, 'gold');
+        box(b, cx, y + 4.8, cz, 2.4, 2.4, 0.22, 'gold');
+        box(b, cx, y + 4.55, cz, 0.55, 0.55, 0.35, 'glowstone');
+        for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          box(b, cx + dx, y + 4.55, cz + dz, 0.45, 0.45, 0.35, 'glowstone');
+        }
+      };
+      const bed = (cx, cz, y, axis) => {
+        const w = axis === 'x' ? 4 : 2.6;
+        const d = axis === 'x' ? 2.6 : 4;
+        box(b, cx, y + 0.5, cz, w, d, 0.5, 'light_log');
+        box(b, cx, y + 0.9, cz, w - 0.4, d - 0.4, 0.4, 'wool_white');
+        const px = axis === 'x' ? cx - 1.2 : cx;
+        const pz = axis === 'x' ? cz : cz - 1.2;
+        box(b, px, y + 1.2, pz, axis === 'x' ? 1.2 : 1.8, axis === 'x' ? 1.8 : 1.2, 0.3, 'wool_white');
+        box(b, cx + (axis === 'x' ? 0.6 : 0), y + 1.0, cz + (axis === 'x' ? 0 : 0.6), axis === 'x' ? 2.0 : 1.8, axis === 'x' ? 1.8 : 2.0, 0.1, 'wool_red');
+      };
+      const shelf = (cx, cz, y, axis, len) => {
+        if (axis === 'x') {
+          box(b, cx, y + 3, cz, len, 0.9, 3, 'light_planks');
+          box(b, cx, y + 2.2, cz - 0.55, 1.6, 0.18, 1.2, 'wool_red');
+          box(b, cx, y + 2.2, cz + 0.55, 1.6, 0.18, 1.2, 'wool_blue');
+          box(b, cx, y + 1.2, cz - 0.55, 1.6, 0.18, 1.2, 'wool_blue');
+          box(b, cx, y + 1.2, cz + 0.55, 1.6, 0.18, 1.2, 'wool_yellow');
+        } else {
+          box(b, cx, y + 3, cz, 0.9, len, 3, 'light_planks');
+          box(b, cx - 0.55, y + 2.2, cz, 0.18, 1.6, 1.2, 'wool_red');
+          box(b, cx + 0.55, y + 2.2, cz, 0.18, 1.6, 1.2, 'wool_blue');
+          box(b, cx - 0.55, y + 1.2, cz, 0.18, 1.6, 1.2, 'wool_blue');
+          box(b, cx + 0.55, y + 1.2, cz, 0.18, 1.6, 1.2, 'wool_yellow');
+        }
+      };
+      const banner = (cx, cz, y, axis, t) => {
+        t = t || 'wool_red';
+        if (axis === 'x') {
+          box(b, cx, y + 3.4, cz, 3, 0.2, 2.4, t);
+          box(b, cx, y + 4.7, cz, 3.4, 0.25, 0.3, 'gold');
+        } else {
+          box(b, cx, y + 3.4, cz, 0.2, 3, 2.4, t);
+          box(b, cx, y + 4.7, cz, 0.25, 3.4, 0.3, 'gold');
+        }
+      };
+      const altar = (cx, cz, y, axis) => {
+        if (axis === 'x') {
+          box(b, cx, y + 1.2, cz, 4, 2, 1.2, 'quartz');
+          box(b, cx, y + 1.7, cz, 1.2, 1.2, 0.5, 'gold');
+        } else {
+          box(b, cx, y + 1.2, cz, 2, 4, 1.2, 'quartz');
+          box(b, cx, y + 1.7, cz, 1.2, 1.2, 0.5, 'gold');
+        }
+        box(b, cx - 1.2, y + 2.0, cz, 0.35, 0.35, 0.8, 'glowstone');
+        box(b, cx + 1.2, y + 2.0, cz, 0.35, 0.35, 0.8, 'glowstone');
+      };
+      const crate = (cx, cz, y, s, t) => {
+        s = s || 1.1;
+        t = t || 'light_planks';
+        box(b, cx, y + s, cz, s, s, s, t);
+        box(b, cx, y + s * 0.55, cz, s + 0.14, s + 0.14, 0.12, 'light_log');
+        box(b, cx, y + s + 0.05, cz, s + 0.14, s + 0.14, 0.1, 'light_log');
+      };
+      const barrel = (cx, cz, y) => {
+        box(b, cx, y + 1.1, cz, 0.9, 0.9, 1.1, 'light_log');
+        box(b, cx, y + 1.2, cz, 1.0, 1.0, 0.14, 'stone_brick');
+        box(b, cx, y + 0.5, cz, 1.0, 1.0, 0.14, 'stone_brick');
+        box(b, cx, y + 1.24, cz, 0.78, 0.78, 0.22, 'light_planks');
+      };
+      const chest = (cx, cz, y) => {
+        box(b, cx, y + 1.0, cz, 1.5, 1.0, 1.0, 'light_planks');
+        box(b, cx, y + 1.08, cz, 1.6, 0.9, 0.16, 'light_log');
+        box(b, cx, y + 0.6, cz, 0.25, 0.28, 0.3, 'gold');
+      };
+      const planter = (cx, cz, y) => {
+        box(b, cx, y + 0.4, cz, 1.4, 1.4, 0.4, 'light_planks');
+        box(b, cx, y + 0.8, cz, 1.0, 1.0, 0.4, 'leaves');
+      };
+      const candle = (cx, cz, y, h) => {
+        h = h || 0.8;
+        box(b, cx, y + h, cz, 0.18, 0.18, h, 'gold');
+        box(b, cx, y + h + 0.22, cz, 0.28, 0.28, 0.22, 'glowstone');
+      };
+      const bookPile = (cx, cz, y) => {
+        box(b, cx, y + 0.18, cz, 1.2, 0.9, 0.18, 'wool_blue');
+        box(b, cx, y + 0.34, cz, 1.0, 0.8, 0.16, 'wool_red');
+        box(b, cx, y + 0.5, cz, 0.8, 0.6, 0.16, 'wool_yellow');
+      };
+      const wardrobe = (cx, cz, y, axis) => {
+        const w = axis === 'x' ? 2.0 : 1.2;
+        const d = axis === 'x' ? 1.2 : 2.0;
+        box(b, cx, y + 3, cz, w, d, 3, 'light_planks');
+        box(b, cx, y + 3.05, cz, w + 0.1, d + 0.1, 0.18, 'light_log');
+        box(b, cx, y + 1.6, cz, w + 0.12, d + 0.12, 0.1, 'gold');
+      };
+      const sconce = (cx, cz, y, alongX) => {
+        if (alongX) {
+          box(b, cx, y + 3.1, cz, 0.4, 0.35, 0.7, 'light_log');
+          box(b, cx, y + 3.4, cz, 0.28, 0.28, 0.3, 'glowstone');
+        } else {
+          box(b, cx, y + 3.1, cz, 0.35, 0.4, 0.7, 'light_log');
+          box(b, cx, y + 3.4, cz, 0.28, 0.28, 0.3, 'glowstone');
+        }
+      };
+      const furnish = (kind, cx, cz, y, axis) => {
+        const ov = outerVec(cx, cz);
+        const dir = cx < 0 ? -1 : 1;
+        switch (kind) {
+          case 'greatHall':
+            rug(cx, cz, y, 16, 8);
+            table(cx, cz, y, axis, 10, 2.6);
+            brazier(cx - 7, cz - 5, y);
+            brazier(cx + 7, cz - 5, y);
+            chandelier(cx, cz, y);
+            banner(cx - 8, cz + ov.z * 7, y, 'x');
+            banner(cx + 8, cz + ov.z * 7, y, 'x');
+            box(b, cx + dir * 11, y + 0.4, cz, 3.4, 4.2, 0.4, 'sandstone');
+            box(b, cx + dir * 11, y + 1.2, cz, 1.6, 1.6, 1.2, 'light_log');
+            box(b, cx + dir * 11, y + 1.65, cz, 1.4, 1.4, 0.45, 'gold');
+            candle(cx + dir * 11, cz, y + 1.65, 0.6);
+            break;
+          case 'kitchen':
+            box(b, cx, y + 1.2, cz, axis === 'x' ? 10 : 2.2, axis === 'x' ? 2.2 : 10, 1.2, 'stone_brick');
+            box(b, cx, y + 1.45, cz, axis === 'x' ? 10 : 1.4, axis === 'x' ? 1.4 : 10, 0.25, 'planks');
+            for (const o of [-4, 4]) {
+              const bx = axis === 'x' ? cx + o : cx + ov.x * 6;
+              const bz = axis === 'x' ? cz + ov.z * 6 : cz + o;
+              box(b, bx, y + 1.2, bz, 0.9, 0.9, 1.2, 'log');
+              box(b, bx, y + 1.5, bz, 1.1, 1.1, 0.3, 'deepslate');
+            }
+            brazier(cx - 6, cz + 6, y);
+            shelf(cx + ov.x * 7, cz + ov.z * 7, y, axis, 6);
+            candle(cx - 3, cz, y + 1.45, 0.45);
+            candle(cx + 3, cz, y + 1.45, 0.45);
+            barrel(cx + dir * 10, cz + ov.z * 7, y);
+            break;
+          case 'armory':
+            shelf(cx + ov.x * 7, cz + ov.z * 7, y, axis, 8);
+            table(cx, cz, y, axis, 6, 2);
+            for (const o of [-3, 0, 3]) {
+              const bx = axis === 'x' ? cx + o : cx + ov.x * 4;
+              const bz = axis === 'x' ? cz + ov.z * 4 : cz + o;
+              box(b, bx, y + 1.1, bz, 0.4, 0.4, 1.1, 'obsidian');
+              box(b, bx, y + 2.0, bz, 1.4, 0.3, 0.3, 'gold');
+            }
+            brazier(cx - 7, cz - 4, y);
+            chest(cx + dir * 10, cz + ov.z * 7, y);
+            break;
+          case 'crypt':
+            for (let i = -1; i <= 1; i++) {
+              for (const side of [-1, 1]) {
+                const bx = axis === 'x' ? cx + i * 6 : cx + side * 4;
+                const bz = axis === 'x' ? cz + side * 4 : cz + i * 6;
+                box(b, bx, y + 1, bz, axis === 'x' ? 2.2 : 3.4, axis === 'x' ? 3.4 : 2.2, 1, 'stone_brick');
+                box(b, bx, y + 1.2, bz, axis === 'x' ? 1.4 : 2.6, axis === 'x' ? 2.6 : 1.4, 0.2, 'quartz');
+                candle(bx, bz, y + 1.2, 0.45);
+              }
+            }
+            altar(cx + ov.x * 7, cz + ov.z * 7, y, axis);
+            brazier(cx - ov.x * 6, cz - ov.z * 6, y);
+            break;
+          case 'banquet':
+            rug(cx, cz, y, 18, 10);
+            table(cx, cz, y, axis, 12, 3);
+            table(cx - 7, cz + 5, y, axis, 6, 2);
+            box(b, cx, y + 1.06, cz, axis === 'x' ? 10 : 2, axis === 'x' ? 2 : 10, 0.04, 'wool_white');
+            candle(cx - 4, cz, y + 1.1, 0.6);
+            candle(cx + 4, cz, y + 1.1, 0.6);
+            chandelier(cx, cz, y);
+            chandelier(cx + 7, cz - 5, y);
+            banner(cx, cz + ov.z * 7, y, 'x');
+            banner(cx + ov.x * 7, cz, y, 'z');
+            break;
+          case 'library':
+            shelf(cx + ov.x * 7, cz + ov.z * 7, y, axis, 12);
+            table(cx, cz, y, axis, 6, 2.2);
+            rug(cx, cz, y, 10, 6, 'wool_blue');
+            for (const o of [-3, 3]) {
+              const bx = axis === 'x' ? cx + o : cx - 3;
+              const bz = axis === 'x' ? cz - 3 : cz + o;
+              box(b, bx, y + 0.8, bz, 0.8, 0.8, 0.8, 'light_planks');
+            }
+            bookPile(cx + dir * 10, cz + ov.z * 7, y);
+            bookPile(cx - dir * 8, cz - ov.z * 6, y);
+            chandelier(cx, cz, y);
+            break;
+          case 'chapel':
+            altar(cx + ov.x * 7, cz + ov.z * 7, y, axis);
+            for (const o of [-4, -1.5, 1.5, 4]) {
+              const bx = axis === 'x' ? cx + o : cx + ov.x * 4;
+              const bz = axis === 'x' ? cz + ov.z * 4 : cz + o;
+              box(b, bx, y + 0.55, bz, axis === 'x' ? 0.8 : 7, axis === 'x' ? 7 : 0.8, 0.55, 'planks');
+            }
+            rug(cx, cz, y, axis === 'x' ? 8 : 14, axis === 'x' ? 14 : 8, 'wool_red');
+            brazier(cx - ov.x * 6, cz - ov.z * 6, y);
+            chandelier(cx, cz, y);
+            candle(cx + ov.x * 7, cz + ov.z * 7, y + 1.75, 0.6);
+            break;
+          case 'bedroom':
+            bed(cx + ov.x * 5, cz + ov.z * 5, y, axis === 'x' ? 'z' : 'x');
+            rug(cx, cz, y, 9, 6, 'wool_blue');
+            table(cx - ov.x * 4, cz - ov.z * 4, y, axis, 4, 1.8);
+            shelf(cx - ov.x * 7, cz - ov.z * 7, y, axis, 4);
+            brazier(cx + 6, cz - 4, y);
+            banner(cx, cz + ov.z * 7, y, 'x');
+            wardrobe(cx + dir * 10, cz + ov.z * 7, y, axis);
+            break;
+          case 'barracks':
+            for (let i = -1; i <= 1; i += 2) {
+              bed(cx + (axis === 'x' ? i * 7 : ov.x * 5), cz + (axis === 'x' ? ov.z * 5 : i * 7), y, axis === 'x' ? 'z' : 'x');
+            }
+            table(cx, cz, y, axis, 5, 2);
+            for (const o of [-3, 3]) {
+              box(b, cx + (axis === 'x' ? o : 0), y + 0.8, cz + (axis === 'x' ? 0 : o), 1, 1, 0.8, 'light_log');
+            }
+            brazier(cx - 7, cz + 6, y);
+            chest(cx - 7, cz - ov.z * 7, y);
+            chest(cx + 7, cz - ov.z * 7, y);
+            break;
+          case 'baths':
+            box(b, cx, y + 0.6, cz, axis === 'x' ? 10 : 6, axis === 'x' ? 6 : 10, 0.6, 'water');
+            if (axis === 'x') {
+              box(b, cx, y + 0.8, cz - 3.4, 10.8, 0.8, 0.2, 'deepslate');
+              box(b, cx, y + 0.8, cz + 3.4, 10.8, 0.8, 0.2, 'deepslate');
+              box(b, cx - 5.4, y + 0.8, cz, 0.8, 6.0, 0.2, 'deepslate');
+              box(b, cx + 5.4, y + 0.8, cz, 0.8, 6.0, 0.2, 'deepslate');
+            } else {
+              box(b, cx - 3.4, y + 0.8, cz, 0.8, 10.8, 0.2, 'deepslate');
+              box(b, cx + 3.4, y + 0.8, cz, 0.8, 10.8, 0.2, 'deepslate');
+              box(b, cx, y + 0.8, cz - 5.4, 6.0, 0.8, 0.2, 'deepslate');
+              box(b, cx, y + 0.8, cz + 5.4, 6.0, 0.8, 0.2, 'deepslate');
+            }
+            for (const o of [-7.5, 7.5]) {
+              box(b, cx + (axis === 'x' ? o : 0), y + 0.7, cz + (axis === 'x' ? 0 : o), 1.8, 1.8, 0.7, 'stone_brick');
+            }
+            brazier(cx - 8, cz - 7, y);
+            brazier(cx + 8, cz + 7, y);
+            chandelier(cx, cz, y);
+            candle(cx + (axis === 'x' ? -7.5 : 0), cz + (axis === 'x' ? 0 : -7.5), y + 0.7, 0.5);
+            candle(cx + (axis === 'x' ? 7.5 : 0), cz + (axis === 'x' ? 0 : 7.5), y + 0.7, 0.5);
+            break;
+          case 'study':
+            table(cx, cz, y, axis, 6, 2.2);
+            shelf(cx + ov.x * 7, cz + ov.z * 7, y, axis, 8);
+            rug(cx, cz, y, 8, 5, 'wool_blue');
+            brazier(cx - 6, cz + 5, y);
+            box(b, cx + ov.x * 2, y + 0.8, cz + ov.z * 2, 0.8, 0.8, 0.8, 'light_planks');
+            bookPile(cx - dir * 8, cz - ov.z * 6, y);
+            box(b, cx + dir * 10, y + 1.2, cz + ov.z * 7, 0.8, 0.8, 0.8, 'quartz');
+            box(b, cx + dir * 10, y + 1.9, cz + ov.z * 7, 0.35, 0.35, 0.35, 'gold');
+            break;
+          case 'treasury':
+            for (const o of [-4, 0, 4]) {
+              const bx = axis === 'x' ? cx + o : cx + ov.x * 4;
+              const bz = axis === 'x' ? cz + ov.z * 4 : cz + o;
+              box(b, bx, y + 0.8, bz, 1.4, 1.4, 0.8, 'gold');
+              box(b, bx, y + 1.5, bz, 1.0, 1.0, 0.7, 'gold');
+            }
+            box(b, cx - ov.x * 5, y + 1.2, cz - ov.z * 5, 2.4, 2.4, 1.2, 'stone_brick');
+            box(b, cx - ov.x * 5, y + 1.5, cz - ov.z * 5, 1.2, 1.2, 0.5, 'glowstone');
+            brazier(cx + 7, cz + 6, y);
+            chest(cx + dir * 10, cz + ov.z * 7, y);
+            chest(cx - dir * 10, cz + ov.z * 7, y);
+            break;
+          case 'observatory':
+            box(b, cx, y + 1, cz, 4, 4, 1, 'stone_brick');
+            box(b, cx, y + 3.5, cz, 1.2, 1.2, 2.5, 'quartz');
+            box(b, cx, y + 4.3, cz, 2.4, 2.4, 0.8, 'gold');
+            box(b, cx, y + 4.9, cz, 1.0, 1.0, 0.6, 'amethyst');
+            shelf(cx + ov.x * 7, cz + ov.z * 7, y, axis, 6);
+            chandelier(cx, cz, y);
+            candle(cx + 1.5, cz + 1.5, y + 1, 0.7);
+            break;
+          case 'storage':
+            for (let i = -1; i <= 1; i++) {
+              const bx = axis === 'x' ? cx + i * 5 : cx + ov.x * 5;
+              const bz = axis === 'x' ? cz + ov.z * 5 : cz + i * 5;
+              box(b, bx, y + 1, bz, 1.4, 1.4, 1, 'light_planks');
+              box(b, bx, y + 1.2, bz, 0.9, 0.9, 0.2, 'stone_brick');
+            }
+            table(cx, cz, y, axis, 5, 2);
+            brazier(cx - 7, cz + 6, y);
+            barrel(cx + dir * 10, cz + ov.z * 7, y);
+            break;
+          default:
+            table(cx, cz, y, axis, 6, 2);
+            brazier(cx + 6, cz + 6, y);
+            candle(cx, cz, y + 1.1, 0.6);
+            break;
+        }
+        if (axis === 'x') {
+          crate(cx + dir * 10, cz - ov.z * 7, y);
+          planter(cx - dir * 10, cz - ov.z * 7, y);
+          sconce(cx + 8, cz - ov.z * 9.45, y, true);
+          banner(cx - 8, cz - ov.z * 9.45, y, 'x', 'wool_blue');
+        } else {
+          crate(cx - ov.x * 7, cz + (cz < 0 ? 7 : -7), y);
+          planter(cx - ov.x * 7, cz + (cz < 0 ? -10 : 10), y);
+          sconce(cx - ov.x * 12.45, cz + 8, y, false);
+          banner(cx - ov.x * 12.45, cz - 8, y, 'z', 'wool_blue');
+        }
+      };
+
+      const roomPlans = [
+        [
+          ['greatHall', -24, -38, 'x'], ['kitchen', 24, -38, 'x'], ['armory', -24, 38, 'x'], ['armory', 24, 38, 'x'],
+          ['crypt', 35, -14, 'z'], ['crypt', 35, 14, 'z'], ['storage', -35, -14, 'z'], ['storage', -35, 14, 'z'],
+        ],
+        [
+          ['banquet', -24, -38, 'x'], ['library', 24, -38, 'x'], ['barracks', -24, 38, 'x'], ['chapel', 24, 38, 'x'],
+          ['study', 35, -14, 'z'], ['study', 35, 14, 'z'], ['baths', -35, -14, 'z'], ['bedroom', -35, 14, 'z'],
+        ],
+        [
+          ['bedroom', -24, -38, 'x'], ['bedroom', 24, -38, 'x'], ['study', -24, 38, 'x'], ['library', 24, 38, 'x'],
+          ['observatory', 35, -14, 'z'], ['observatory', 35, 14, 'z'], ['storage', -35, -14, 'z'], ['treasury', -35, 14, 'z'],
+        ],
+        [
+          ['library', -24, -38, 'x'], ['chapel', 24, -38, 'x'], ['armory', -24, 38, 'x'], ['treasury', 24, 38, 'x'],
+          ['study', 35, -14, 'z'], ['observatory', 35, 14, 'z'], ['library', -35, -14, 'z'], ['treasury', -35, 14, 'z'],
+        ],
+        [
+          ['greatHall', -24, -38, 'x'], ['observatory', 24, -38, 'x'], ['barracks', -24, 38, 'x'], ['bedroom', 24, 38, 'x'],
+          ['library', 35, -14, 'z'], ['study', 35, 14, 'z'], ['storage', -35, -14, 'z'], ['treasury', -35, 14, 'z'],
+        ],
+      ];
+      for (let li = 0; li < roomPlans.length; li++) {
+        const y = levels[li];
+        for (let i = 0; i < roomPlans[li].length; i++) {
+          const [kind, cx, cz, axis] = roomPlans[li][i];
+          furnish(kind, cx, cz, y, axis);
+        }
+      }
+
+      for (let li = 0; li < levels.length; li++) {
+        const y = levels[li];
+        for (const [x, z] of [[-36, -28.6], [36, -28.6], [-36, 28.6], [36, 28.6], [-22.6, -18], [-22.6, 18], [22.6, -18], [22.6, 18]]) {
+          box(b, x, y + 3.3, z, 0.45, 0.18, 0.6, 'glowstone');
+        }
+      }
+
+      for (const [x, z] of [[-30, -30], [30, -30], [-30, 30], [30, 30]]) {
+        box(b, x, 40, z, 2, 2, 5, 'bricks');
+      }
+      box(b, 0, 36.2, -24.4, 36.8, 0.8, 1.2, 'deepslate');
+      box(b, 0, 36.2, 24.4, 36.8, 0.8, 1.2, 'deepslate');
+      box(b, -18.4, 36.2, 0, 0.8, 48.8, 1.2, 'deepslate');
+      box(b, 18.4, 36.2, 0, 0.8, 48.8, 1.2, 'deepslate');
+
+      return b;
+    },
+  };
+
   const survival = {
     id: 'survival', name: 'Survival Outpost', mode: 'pvp', allowBuild: true, noEnclose: true, isNew: true,
     desc: 'Co-op survival arena. Build a fort, survive 10 bot waves, revive teammates.',
@@ -483,6 +1247,6 @@
 
   VOX.Arenas = {
     field, courtyard, sumo, bridge, inferno, frostbite, dunes,
-    citadel, foundry, skyway, colosseum, reactor, ffa, survival, parkour,
+    citadel, foundry, skyway, colosseum, reactor, ffa, ravenhold, survival, parkour,
   };
 })(window);

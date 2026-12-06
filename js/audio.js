@@ -95,6 +95,18 @@
       case 'arrow':
         tone(380, 0.055, 'sawtooth', 0.035, 620);
         break;
+      case 'missile':
+        tone(180, 0.18, 'sawtooth', 0.07, 720);
+        tone(90, 0.3, 'sine', 0.12, 42, 0.02);
+        break;
+      case 'missileSplit':
+        tone(520, 0.08, 'square', 0.06, 180);
+        tone(260, 0.16, 'sawtooth', 0.08, 70, 0.03);
+        break;
+      case 'missileHit':
+        tone(110, 0.2, 'square', 0.13, 35);
+        tone(240, 0.12, 'sawtooth', 0.08, 60, 0.01);
+        break;
       case 'hookHit':
         tone(300, 0.08, 'square', 0.08, 160);
         tone(620, 0.1, 'triangle', 0.05, 260, 0.02);

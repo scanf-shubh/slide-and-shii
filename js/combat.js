@@ -11,8 +11,13 @@
     IFRAMES: 4,
     weapons: {
       sword: { id: 'sword', name: 'Sword', damage: 6, reach: 3.2, cooldown: 8, maxHits: 1, cone: 0.54, kb: 0.135, block: 0.5 },
-      spear: { id: 'spear', name: 'Spear', damage: 4, reach: 6.5, cooldown: 12, maxHits: 2, cone: 0.76, kb: 0.09, block: 0.6, dashRange: 6.5, chargeMin: 16, chargeMax: 60, chargeRange: 9, chargeDamage: 10, chargeKb: 0.2, chargeCooldown: 32 },
+      spear: { id: 'spear', name: 'Spear', damage: 4, reach: 6.5, cooldown: 12, maxHits: 2, cone: 0.76, kb: 0.09, block: 0.6, dashRange: 6.5, chargeMin: 16, chargeMax: 60, chargeRange: 9, chargeDamage: 10, chargeKb: 0.2, chargeCooldown: 32, stun: 18, chargeStun: 42 },
       bow: { id: 'bow', name: 'Bow', damage: 5, reach: 32, cooldown: 16, maxHits: 1, cone: 0.5, kb: 0.2, kbVy: 0.06, block: 0.65, speed: 1.1, gravity: 0.0025, ttl: 140 },
+      missile: {
+        id: 'missile', name: 'Cluster Missile', damage: 3, reach: 48, cooldown: 130, maxHits: 1, cone: 0.58, kb: 0.12,
+        block: 0.5, speed: 0.46, turn: 0.052, ttl: 230, lockChance: 0.8, splitRange: 9.5, splitCount: 3,
+        subDamage: 3, subSpeed: 0.24, subGravity: 0.0028, subTtl: 120, subRadius: 2.35, subTurn: 0.055,
+      },
     },
     weapon(id) {
       return this.weapons[id] || this.weapons.sword;
@@ -68,9 +73,20 @@
       target.hitFlash = 6;
     },
 
+    stun(target, ticks) {
+      if (!target || !target.st) return 0;
+      const t = Math.max(0, ticks | 0);
+      if (t <= 0) return 0;
+      target.st.stun = Math.max(target.st.stun || 0, t);
+      target.st.stunFlash = Math.max(target.st.stunFlash || 0, 8);
+      return t;
+    },
+
     tickStatus(p) {
       if (p.invuln > 0) p.invuln--;
       if (p.hitFlash > 0) p.hitFlash--;
+      if (p.st.stun > 0) p.st.stun--;
+      if (p.st.stunFlash > 0) p.st.stunFlash--;
       if (!p.st.sprint) p.st.kb = true;
     },
   };

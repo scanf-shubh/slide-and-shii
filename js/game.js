@@ -6,7 +6,7 @@
   const C = VOX.Combat;
   const LG = VOX.LevelGen;
 
-  const PVP_ARENAS = ['field', 'courtyard', 'sumo', 'inferno', 'frostbite', 'dunes', 'citadel', 'foundry', 'skyway', 'colosseum', 'reactor', 'ffa'];
+  const PVP_ARENAS = ['field', 'courtyard', 'sumo', 'inferno', 'frostbite', 'dunes', 'citadel', 'foundry', 'skyway', 'colosseum', 'reactor', 'ffa', 'ravenhold'];
   const HOTBAR = [
     { type: 'stone_brick', label: 'Blocks', color: '#8a8f98' },
   ];
@@ -18,11 +18,15 @@
     { id: 'spear', label: '2 Spear', color: '#d8dee6' },
     { id: 'grapple', label: '3 Hook', color: '#ffd23f' },
     { id: 'bow', label: '4 Bow', color: '#8be02a' },
+    { id: 'missile', label: '5 Missile', color: '#ff7a45' },
   ];
-  const BLOCK_SLOT = { id: 'blocks', label: '5 Blocks', color: '#8a8f98', block: true };
+  const BLOCK_SLOT = { id: 'blocks', label: '6 Blocks', color: '#8a8f98', block: true };
   const CREATIVE_BLOCKS = [
     { type: 'stone_brick', label: 'Stone', color: '#8a8f98' },
+    { type: 'sandstone', label: 'Sandstone', color: '#cfb981' },
     { type: 'planks', label: 'Planks', color: '#b98a4d' },
+    { type: 'light_planks', label: 'Light Wood', color: '#d5bf93' },
+    { type: 'light_log', label: 'Light Log', color: '#b79769' },
     { type: 'cobble', label: 'Cobble', color: '#7f8389' },
     { type: 'bricks', label: 'Bricks', color: '#a35b4b' },
     { type: 'quartz', label: 'Quartz', color: '#e5e1d6' },
@@ -53,6 +57,7 @@
   const POTION_MAX = 5;
   const POTION_HEAL = 10;
   const POTION_REFILL = 5;
+  const POTION_USE_CD = 5;
   const SUPER_BOT_HP = 140;
   const SUPER_BOT_BOW_SPREAD = 0.012;
   const SUPER_BOT_POTION_AT = 0.55;
@@ -111,7 +116,7 @@
     lookYaw: 0, lookPitch: 0, targetYaw: 0, targetPitch: 0, lookReady: false, lookIgnoreUntil: 0,
     slidePressed: false, grappleHeld: false, grappleCD: 0, grappleRope: null, swingWeapon: 'sword',
     scoresVisible: false, ffaTime: 300,
-    playerHook: null, arrows: [], arrowSeq: 0,
+    playerHook: null, arrows: [], arrowSeq: 0, missiles: [], missileSeq: 0,
     potions: POTION_MAX, potionCD: 0,
     survival: null, survivalNetAcc: 0, lastSurvivalSync: 0, reviveReqAt: null, downedBodies: null,
 
@@ -289,9 +294,10 @@
 
     activeSlots() {
       if (this.mode === 'bridge') return [BLOCK_SLOT];
-      if (this.mode === 'creative') return WEAPON_SLOTS.concat(CREATIVE_BLOCKS);
-      if (this.allowBuild) return WEAPON_SLOTS.concat([BLOCK_SLOT]);
-      return WEAPON_SLOTS;
+      const weapons = this.mode === 'race' ? WEAPON_SLOTS.filter((s) => s.id !== 'missile') : WEAPON_SLOTS;
+      if (this.mode === 'creative') return weapons.concat(CREATIVE_BLOCKS);
+      if (this.allowBuild) return weapons.concat([BLOCK_SLOT]);
+      return weapons;
     },
 
     isBuildSlot() {
@@ -504,6 +510,7 @@
       }
       if (this.playerHook) this.tickPlayerHook();
       this.tickArrows();
+      this.tickMissiles(dt);
       this.tickCracks(dt);
       if (!this.multiplayer || this.isHost()) {
         for (let i = 0; i < this.bots.length; i++) {
@@ -583,6 +590,12 @@
       };
       this.jumpPressed = false;
       this.slidePressed = false;
+      if (st.stun > 0) {
+        inp.f = inp.b = inp.l = inp.r = false;
+        inp.jumpPressed = inp.jump = inp.slide = inp.slidePressed = false;
+        inp.sprintKey = false;
+        me.block = false;
+      }
 
       const ev = P.tick(st, inp, this.pworld, this.voidY);
       C.tickStatus(me);
@@ -767,7 +780,7 @@
 
     requestAttack() {
       const me = this.me;
-      if (!me || me.dead || me.finished || this.state !== 'playing' || !this.canFight() || this.isBuildSlot()) return;
+      if (!me || me.dead || me.finished || me.st.stun > 0 || this.state !== 'playing' || !this.canFight() || this.isBuildSlot()) return;
       if (this.attackCD > 0) {
         this.attackBuffer = 10;
         return;
@@ -777,10 +790,14 @@
 
     tryAttack() {
       const me = this.me;
-      if (!me || me.dead || me.finished || this.attackCD > 0 || this.isBuildSlot()) return;
+      if (!me || me.dead || me.finished || me.st.stun > 0 || this.attackCD > 0 || this.isBuildSlot()) return;
       const w = C.weapon(me.weapon);
       if (w.id === 'bow') {
         this.fireBow();
+        return;
+      }
+      if (w.id === 'missile') {
+        this.fireMissile();
         return;
       }
       this.attackCD = w.cooldown;
@@ -801,6 +818,7 @@
       }
       hits.sort((a, b) => a.t - b.t);
       for (let i = 0; i < Math.min(w.maxHits, hits.length); i++) this.hitTarget(hits[i].entry, w);
+      this.interceptMissiles(eye, dir, w.reach, w.cone, this.myId);
       me.st.vx -= Math.sin(me.yaw) * 0.012;
       me.st.vz -= Math.cos(me.yaw) * 0.012;
     },
@@ -823,7 +841,7 @@
 
     startSpearCharge() {
       const me = this.me;
-      if (!me || me.dead || me.finished || this.state !== 'playing') return;
+      if (!me || me.dead || me.finished || me.st.stun > 0 || this.state !== 'playing') return;
       if (!this.canFight() || this.isBuildSlot() || me.weapon !== 'spear' || this.attackCD > 0) return;
       if (this.spearChargeActive) return;
       this.spearChargeActive = true;
@@ -855,8 +873,9 @@
       }
       const ratio = clamp((charge - w.chargeMin) / Math.max(1, w.chargeMax - w.chargeMin), 0, 1);
       const hitW = {
-        id: 'spear', reach: w.reach, damage: Math.round(w.damage + (w.chargeDamage - w.damage) * ratio),
+        id: 'spear', reach: w.reach,         damage: Math.round(w.damage + (w.chargeDamage - w.damage) * ratio),
         kb: w.kb + (w.chargeKb - w.kb) * ratio, block: w.block,
+        stun: Math.round((w.stun || 18) + ((w.chargeStun || 42) - (w.stun || 18)) * ratio),
       };
       this.attackCD = w.chargeCooldown;
       this.attackBuffer = 0;
@@ -948,7 +967,8 @@
       if (target.ghost || (target.bot && this.multiplayer && !this.isHost())) {
         this.net.send({
           type: 'survival_hit', botId: target.id, dmg: dmg, crit: crit,
-          weapon: w.id, by: this.myId, id: this.myId,
+          weapon: w.id, stun: w.id === 'spear' ? (w.stun || 18) : 0,
+          by: this.myId, id: this.myId,
         });
         VOX.Audio.play(crit ? 'crit' : 'hit');
         return;
@@ -968,13 +988,17 @@
       }
 
       if (this.multiplayer && !target.bot) {
-        this.net.send({ type: 'hit', victim: target.id, dmg: dmg, crit: crit, kb: kb, yaw: yaw, by: this.myId, weapon: w.id });
+        this.net.send({
+          type: 'hit', victim: target.id, dmg: dmg, crit: crit, kb: kb, yaw: yaw,
+          by: this.myId, weapon: w.id, stun: w.id === 'spear' ? (w.stun || 18) : 0,
+        });
         VOX.Audio.play(crit ? 'crit' : 'hit');
         return;
       }
         const applied = C.applyDamage(target, dmg);
         if (applied > 0) {
           const st = target.st;
+          if (w.id === 'spear') C.stun(target, w.stun || 18);
           const kbMult = this.isSurvival() ? 0.35 : 1;
           st.vx -= Math.sin(yaw) * kb * kbMult;
           st.vz -= Math.cos(yaw) * kb * kbMult;
@@ -995,6 +1019,7 @@
       if (me.block) dmg = Math.max(1, Math.round(dmg * (C.weapon(me.weapon).block || C.SWORD_BLOCK_MULT)));
       const applied = C.applyDamage(me, dmg);
       if (applied <= 0) return;
+      if (msg.stun > 0) C.stun(me, +msg.stun || 0);
       me.lastAttacker = msg.by || null;
       const kbMult = this.isSurvival() ? 0.35 : 1;
       const kb = (msg.kb || w.kb || 0.135) * kbMult;
@@ -1026,7 +1051,7 @@
 
     fireBow() {
       const me = this.me;
-      if (!me || me.dead || me.finished || this.state !== 'playing') return;
+      if (!me || me.dead || me.finished || me.st.stun > 0 || this.state !== 'playing') return;
       const w = C.weapon('bow');
       this.attackCD = w.cooldown;
       this.attackBuffer = 0;
@@ -1125,6 +1150,18 @@
         }
         const dir = { x: a.vx / speed, y: a.vy / speed, z: a.vz / speed };
         const travel = Math.max(0.1, speed * 1.05);
+        if (!a.remote) {
+          const im = this.missileHitAlong({ x: a.x, y: a.y, z: a.z }, dir, travel, a.owner);
+          if (im) {
+            a.x += dir.x * im.t;
+            a.y += dir.y * im.t;
+            a.z += dir.z * im.t;
+            this.syncArrowMesh(a);
+            this.interceptMissile(im.m, a.owner);
+            this.finishArrow(a, true);
+            continue;
+          }
+        }
         const worldHit = P.raycastWorld(this.pworld, { x: a.x, y: a.y, z: a.z }, dir, travel, { includeWalls: true });
         const blockT = (worldHit && worldHit.t <= travel) ? worldHit.t : Infinity;
         let hitT = blockT;
@@ -1249,6 +1286,331 @@
       if (i >= 0) this.arrows.splice(i, 1);
       if (notify && this.multiplayer && !a.remote) {
         this.net.send({ type: 'arrow_end', aid: a.aid, owner: this.myId });
+      }
+    },
+
+    fireMissile() {
+      const me = this.me;
+      if (!me || me.dead || me.finished || me.st.stun > 0 || this.state !== 'playing') return;
+      const w = C.weapon('missile');
+      const target = this.pickMissileTarget(w);
+      this.attackCD = w.cooldown;
+      this.attackBuffer = 0;
+      this.swing = 1;
+      this.launchMissile(me, target, { player: true });
+      VOX.Audio.play('missile');
+    },
+
+    pickMissileTarget(w) {
+      const me = this.me;
+      const eye = C.eye(me.st, !!this.keys.ShiftLeft);
+      const dir = C.dirFrom(me.yaw, me.pitch);
+      let best = null, bestT = Infinity;
+      for (const entry of this.remotes.values()) {
+        if (entry.dead || entry.finished || !this.isEnemy(entry)) continue;
+        const t = C.hitTest(eye, dir, entry.st, w.reach, w.cone);
+        if (t < 0 || t >= bestT) continue;
+        if (this.lineBlocked(eye, dir, Math.max(0, t - 0.35))) continue;
+        best = entry;
+        bestT = t;
+      }
+      return best;
+    },
+
+    launchMissile(owner, target, opts) {
+      if (!owner || !owner.st || owner.dead) return null;
+      const w = C.weapon('missile');
+      const o = opts || {};
+      const eye = C.eye(owner.st, false);
+      const dir = C.dirFrom(owner.yaw || 0, owner.pitch || 0);
+      const locked = o.locked === undefined ? Math.random() < w.lockChance : !!o.locked;
+      const bias = o.bias || (locked ? { x: 0, y: 0, z: 0 } : {
+        x: (Math.random() * 2 - 1) * 4.8,
+        y: (Math.random() * 2 - 1) * 2.2,
+        z: (Math.random() * 2 - 1) * 4.8,
+      });
+      const targetSt = target && target.st ? target.st : null;
+      const aim = targetSt
+        ? { x: targetSt.x - eye.x, y: targetSt.y + 1 - eye.y, z: targetSt.z - eye.z }
+        : { x: dir.x, y: dir.y, z: dir.z };
+      const len = Math.hypot(aim.x, aim.y, aim.z) || 1;
+      const speed = o.speed || w.speed;
+      const aid = (o.aidPrefix || owner.id) + ':m' + (++this.missileSeq);
+      const m = {
+        aid: aid, owner: owner.id, targetId: target ? target.id : null,
+        x: o.x === undefined ? eye.x + (aim.x / len) * 0.65 : o.x,
+        y: o.y === undefined ? eye.y + (aim.y / len) * 0.65 : o.y,
+        z: o.z === undefined ? eye.z + (aim.z / len) * 0.65 : o.z,
+        vx: o.vx === undefined ? (aim.x / len) * speed : o.vx,
+        vy: o.vy === undefined ? (aim.y / len) * speed : o.vy,
+        vz: o.vz === undefined ? (aim.z / len) * speed : o.vz,
+        ttl: o.ttl === undefined ? w.ttl : o.ttl,
+        age: 0, diveT: 0, kind: o.sub ? 'sub' : 'parent',
+        bias: bias, locked: locked, remote: false, mesh: null,
+        dmgMult: o.dmgMult === undefined ? 1 : o.dmgMult,
+      };
+      this.spawnMissile(m);
+      this.missiles.push(m);
+      this.sendMissile(m);
+      return m;
+    },
+
+    sendMissile(m) {
+      if (!m || m.remote || !this.multiplayer) return;
+      if (m.owner !== this.myId && !this.isHost()) return;
+      this.net.send({
+        type: 'missile', aid: m.aid, owner: m.owner, targetId: m.targetId,
+        kind: m.kind, x: m.x, y: m.y, z: m.z, vx: m.vx, vy: m.vy, vz: m.vz,
+        ttl: m.ttl, bias: m.bias, locked: m.locked, dmgMult: m.dmgMult,
+      });
+    },
+
+    spawnMissile(m) {
+      if (!THREE || !this.scene) return;
+      const mesh = VOX.Player.makeMissile();
+      mesh.scale.setScalar(m.kind === 'sub' ? 0.68 : 1.08);
+      mesh.rotation.order = 'YXZ';
+      this.scene.add(mesh);
+      m.mesh = mesh;
+      this.syncMissileMesh(m);
+    },
+
+    syncMissileMesh(m) {
+      if (!m.mesh) return;
+      m.mesh.position.set(m.x, m.y, m.z);
+      const speed = Math.hypot(m.vx, m.vy, m.vz);
+      if (speed > 1e-5) {
+        m.mesh.rotation.y = Math.atan2(-m.vx, -m.vz);
+        m.mesh.rotation.x = Math.asin(clamp(m.vy / speed, -1, 1));
+      }
+    },
+
+    raySphereT(o, d, c, r) {
+      const ox = c.x - o.x, oy = c.y - o.y, oz = c.z - o.z;
+      const t = ox * d.x + oy * d.y + oz * d.z;
+      const d2 = ox * ox + oy * oy + oz * oz - t * t;
+      const r2 = r * r;
+      if (d2 > r2) return -1;
+      const th = Math.sqrt(Math.max(0, r2 - d2));
+      const t0 = t - th;
+      if (t0 >= 0) return t0;
+      const t1 = t + th;
+      return t1 >= 0 ? t1 : -1;
+    },
+
+    missileHitAlong(origin, dir, travel, byId) {
+      let best = null, bestT = travel + 0.01;
+      for (let i = 0; i < this.missiles.length; i++) {
+        const m = this.missiles[i];
+        if (!m || m.owner === byId) continue;
+        const owner = this.entById(m.owner);
+        const actor = this.entById(byId);
+        if (!owner || !actor || !this.isEnemyOf(actor, owner)) continue;
+        const t = this.raySphereT(origin, dir, m, m.kind === 'sub' ? 0.42 : 0.56);
+        if (t >= 0 && t < bestT && !this.lineBlocked(origin, dir, Math.max(0, t - 0.12))) { bestT = t; best = m; }
+      }
+      return best ? { m: best, t: bestT } : null;
+    },
+
+    interceptMissiles(origin, dir, reach, cone, byId) {
+      if (!this.missiles || !this.missiles.length) return 0;
+      let n = 0;
+      for (let i = this.missiles.length - 1; i >= 0; i--) {
+        const m = this.missiles[i];
+        if (!m || m.owner === byId) continue;
+        const owner = this.entById(m.owner);
+        const actor = this.entById(byId);
+        if (!owner || !actor || !this.isEnemyOf(actor, owner)) continue;
+        const t = this.raySphereT(origin, dir, m, m.kind === 'sub' ? 0.46 : 0.6);
+        if (t >= 0 && t <= reach && !this.lineBlocked(origin, dir, Math.max(0, t - 0.12))) {
+          this.interceptMissile(m, byId);
+          n++;
+        }
+      }
+      return n;
+    },
+
+    interceptMissile(m, byId) {
+      if (!m) return;
+      if (m.remote) {
+        this.finishMissile(m, false);
+        this.net.send({ type: 'missile_intercept', aid: m.aid, by: byId || this.myId });
+      } else {
+        this.finishMissile(m, true);
+      }
+      this.world.spark(m.x, m.y, m.z, 0xffd23f, 12, 3.6);
+      VOX.Audio.play('missileHit');
+    },
+
+    tickMissiles(dt) {
+      if (!this.missiles || !this.missiles.length) return;
+      const w = C.weapon('missile');
+      for (let i = this.missiles.length - 1; i >= 0; i--) {
+        const m = this.missiles[i];
+        if (!m) continue;
+        if (--m.ttl <= 0) { this.finishMissile(m, true); continue; }
+        m.age += dt;
+        let target = m.targetId ? this.entById(m.targetId) : null;
+        if (target && (target.dead || target.finished)) target = null;
+        if (target && target.st) {
+          const tx = target.st.x + (m.bias ? m.bias.x : 0);
+          const ty = target.st.y + (m.kind === 'sub' ? 0.55 : 1.05) + (m.bias ? m.bias.y : 0);
+          const tz = target.st.z + (m.bias ? m.bias.z : 0);
+          let dx = tx - m.x, dy = ty - m.y, dz = tz - m.z;
+          const dl = Math.hypot(dx, dy, dz) || 1;
+          dx /= dl; dy /= dl; dz /= dl;
+          const speed = Math.hypot(m.vx, m.vy, m.vz) || w.speed;
+          if (m.kind === 'parent' && dl < w.splitRange) {
+            m.diveT = (m.diveT || 0) + dt;
+            dy -= 0.22;
+          }
+          const turn = m.kind === 'sub' ? w.subTurn : w.turn;
+          m.vx += (dx * speed - m.vx) * turn;
+          m.vy += (dy * speed - m.vy) * turn;
+          m.vz += (dz * speed - m.vz) * turn;
+          if (!m.remote && m.kind === 'parent' && (dl < 3.4 || (m.diveT || 0) > 0.55)) {
+            this.splitMissile(m, target);
+            continue;
+          }
+          if (!m.remote && m.kind === 'sub') {
+            const rx = target.st.x - m.x, ry = target.st.y + 0.9 - m.y, rz = target.st.z - m.z;
+            if (Math.hypot(rx, ry, rz) < w.subRadius * 0.82) {
+              this.explodeMissile(m, { x: target.st.x, y: target.st.y + 0.9, z: target.st.z }, target);
+              continue;
+            }
+          }
+        }
+        if (m.kind === 'sub') m.vy -= w.subGravity;
+        const speed = Math.hypot(m.vx, m.vy, m.vz);
+        if (speed < 0.01) { this.finishMissile(m, true); continue; }
+        const dir = { x: m.vx / speed, y: m.vy / speed, z: m.vz / speed };
+        const travel = Math.max(0.1, speed * 1.08);
+        const worldHit = P.raycastWorld(this.pworld, { x: m.x, y: m.y, z: m.z }, dir, travel, { includeWalls: true });
+        if (worldHit) {
+          const point = { x: m.x + dir.x * worldHit.t, y: m.y + dir.y * worldHit.t, z: m.z + dir.z * worldHit.t };
+          if (m.remote) this.finishMissile(m, false);
+          else if (m.kind === 'parent') this.splitMissile(m, target, point);
+          else this.explodeMissile(m, point, target);
+          continue;
+        }
+        if (!m.remote) {
+          const actor = this.entById(m.owner);
+          const candidates = [];
+          if (this.me && !this.me.dead && !this.me.finished) candidates.push(this.me);
+          for (const entry of this.remotes.values()) if (!entry.dead && !entry.finished) candidates.push(entry);
+          for (let j = 0; j < candidates.length; j++) {
+            const entry = candidates[j];
+            if (!actor || !this.isEnemyOf(actor, entry)) continue;
+            const t = C.hitTest({ x: m.x, y: m.y, z: m.z }, dir, entry.st, travel, 0.22);
+            if (t < 0) continue;
+            const point = { x: m.x + dir.x * t, y: m.y + dir.y * t, z: m.z + dir.z * t };
+            if (m.kind === 'parent') this.splitMissile(m, entry, point);
+            else this.explodeMissile(m, point, entry);
+            break;
+          }
+          if (!this.missiles.includes(m)) continue;
+        }
+        m.x += m.vx;
+        m.y += m.vy;
+        m.z += m.vz;
+        this.syncMissileMesh(m);
+      }
+    },
+
+    splitMissile(m, target, at) {
+      if (!m || m.remote || m.kind !== 'parent') return;
+      const w = C.weapon('missile');
+      const point = at || { x: m.x, y: m.y, z: m.z };
+      this.world.spark(point.x, point.y, point.z, 0xff8b3d, 18, 4.2);
+      VOX.Audio.play('missileSplit');
+      this.finishMissile(m, true);
+      for (let i = 0; i < w.splitCount; i++) {
+        const a = (i / w.splitCount) * Math.PI * 2 + Math.random() * 0.7;
+        const r = 0.7 + Math.random() * 1.1;
+        const bias = {
+          x: (m.bias ? m.bias.x : 0) + Math.cos(a) * (0.55 + Math.random() * 1.05),
+          y: (m.bias ? m.bias.y : 0) + Math.random() * 0.8,
+          z: (m.bias ? m.bias.z : 0) + Math.sin(a) * (0.55 + Math.random() * 1.05),
+        };
+        const sub = {
+          aid: m.owner + ':s' + (++this.missileSeq),
+          owner: m.owner, targetId: m.targetId,
+          x: point.x + Math.cos(a) * r, y: point.y + 0.8 + Math.random() * 0.8, z: point.z + Math.sin(a) * r,
+          vx: Math.cos(a) * 0.06, vy: 0.01 + Math.random() * 0.03, vz: Math.sin(a) * 0.06,
+          ttl: w.subTtl, age: 0, diveT: 1, kind: 'sub',
+          bias: bias, locked: m.locked, remote: false, mesh: null, dmgMult: m.dmgMult,
+        };
+        this.spawnMissile(sub);
+        this.missiles.push(sub);
+        this.sendMissile(sub);
+      }
+    },
+
+    explodeMissile(m, point, hitTarget) {
+      if (!m || m.remote) return;
+      const w = C.weapon('missile');
+      const owner = this.entById(m.owner);
+      const at = point || { x: m.x, y: m.y, z: m.z };
+      this.world.spark(at.x, at.y, at.z, 0xff6b3d, 20, 4.6);
+      VOX.Audio.play('missileHit');
+      if (owner) {
+        const candidates = [];
+        if (this.me && !this.me.dead && !this.me.finished) candidates.push(this.me);
+        for (const entry of this.remotes.values()) if (!entry.dead && !entry.finished) candidates.push(entry);
+        const seen = new Set();
+        for (let i = 0; i < candidates.length; i++) {
+          const entry = candidates[i];
+          if (seen.has(entry.id) || !this.isEnemyOf(owner, entry)) continue;
+          seen.add(entry.id);
+          const d = Math.hypot(entry.st.x - at.x, entry.st.y + 0.9 - at.y, entry.st.z - at.z);
+          if (d > w.subRadius) continue;
+          this.combatHit(m.owner, owner, entry, w.subDamage, w, false);
+        }
+      }
+      this.finishMissile(m, true);
+    },
+
+    finishMissile(m, notify) {
+      if (!m) return;
+      if (m.mesh) {
+        this.scene.remove(m.mesh);
+        m.mesh.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+        m.mesh = null;
+      }
+      const i = this.missiles ? this.missiles.indexOf(m) : -1;
+      if (i >= 0) this.missiles.splice(i, 1);
+      if (notify && this.multiplayer && !m.remote && (m.owner === this.myId || this.isHost())) {
+        this.net.send({ type: 'missile_end', aid: m.aid, owner: m.owner });
+      }
+    },
+
+    onRemoteMissile(msg) {
+      if (!msg || !msg.aid || msg.owner === this.myId) return;
+      if (this.missiles && this.missiles.some((m) => m.aid === msg.aid)) return;
+      const m = {
+        aid: msg.aid, owner: msg.owner || msg.id, targetId: msg.targetId || null,
+        kind: msg.kind === 'sub' ? 'sub' : 'parent',
+        x: msg.x, y: msg.y, z: msg.z,
+        vx: msg.vx || 0, vy: msg.vy || 0, vz: msg.vz || 0,
+        ttl: msg.ttl || 90, age: 0, diveT: 0,
+        bias: msg.bias || { x: 0, y: 0, z: 0 }, locked: msg.locked !== false,
+        remote: true, mesh: null, dmgMult: msg.dmgMult || 1,
+      };
+      this.spawnMissile(m);
+      this.missiles.push(m);
+    },
+
+    onRemoteMissileEnd(msg) {
+      if (!msg || !msg.aid || !this.missiles) return;
+      for (let i = this.missiles.length - 1; i >= 0; i--) {
+        if (this.missiles[i].aid === msg.aid) this.finishMissile(this.missiles[i], false);
+      }
+    },
+
+    onMissileIntercept(msg) {
+      if (!msg || !msg.aid || !this.missiles) return;
+      for (let i = this.missiles.length - 1; i >= 0; i--) {
+        if (this.missiles[i].aid === msg.aid) this.finishMissile(this.missiles[i], true);
       }
     },
 
@@ -1790,6 +2152,7 @@
       if (msg.crit) dmg = Math.max(1, Math.round(dmg * 1.5));
       const applied = C.applyDamage(bot, dmg);
       if (applied <= 0) return;
+      if (msg.stun > 0) C.stun(bot, +msg.stun || 0);
       bot.lastAttacker = shooterId || null;
       bot.lastHitAt = performance.now();
       bot.hitFlash = 12;
@@ -2103,15 +2466,17 @@
         entry.spawnPos = { x: spawn.x, y: spawn.y, z: spawn.z };
         entry.lastSafe = { x: spawn.x, y: spawn.y, z: spawn.z };
         entry.spawnDelay = bossWave ? (1.2 + i * 0.7) : (0.9 + i * 0.28);
-        entry.weapon = ['sword', 'spear', 'bow', 'grapple'][(wave + i) % 4];
+        entry.weapon = ['sword', 'spear', 'bow', 'missile', 'grapple'][(wave + i) % 5];
         if (bossWave) {
           entry.maxHp = SUPER_BOT_HP;
           entry.potions = POTION_MAX;
           entry.potionCD = 0;
+          entry.potionUseCD = 0;
         } else {
           entry.maxHp = Math.min(SURVIVAL_BOT_MAX_HP, SURVIVAL_BOT_BASE_HP + Math.max(0, wave - 1) * SURVIVAL_BOT_HP_STEP);
           entry.potions = 0;
           entry.potionCD = 0;
+          entry.potionUseCD = 0;
         }
         entry.hp = entry.maxHp;
         this.remotes.set(id, entry);
@@ -2603,7 +2968,6 @@
     botPlace(bot, ux, uz, cover) {
       if (!this.botCanPlace(bot) || bot.cd.build > 0) return false;
       if (bot.waveEnemy && !bot.st.ground) return false;
-      bot.cd.build = 0.55;
       const st = bot.st;
       const len = Math.hypot(ux, uz) || 1;
       const off = cover ? 1.65 : 1.15;
@@ -2613,11 +2977,13 @@
       const base = cover ? Math.floor(st.y + 0.1) + 2 : Math.floor(st.y + 0.3);
       const top = base;
       const cell = [cx, top - 1, cz];
+      if (!this.botHasBlockSupport(cx, top, cz)) return false;
       const players = [];
       if (this.me && !this.me.dead) players.push(this.me.st);
       for (let i = 0; i < this.bots.length; i++) if (!this.bots[i].dead) players.push(this.bots[i].st);
       if (!P.canPlaceBlock(this.pworld, cell, players)) return false;
       const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: cover ? 2 : 1, t: 'stone_brick' };
+      bot.cd.build = 0.55;
       this.addBlockObject(b);
       if (this.multiplayer && this.isHost()) this.net.send({ type: 'block_place', b: b });
       VOX.Audio.play('place');
@@ -2695,6 +3061,7 @@
         const cx = Math.floor(st.x + ux * r), cz = Math.floor(st.z + uz * r);
         if (cx === Math.floor(st.x) && cz === Math.floor(st.z)) continue;
         const cell = [cx, top - 1, cz];
+        if (!this.botHasBlockSupport(cx, top, cz)) continue;
         if (P.boxHit(this.pworld, cx + 0.5, top - 0.5, cz + 0.5)) continue;
         if (!P.canPlaceBlock(this.pworld, cell, players)) continue;
         const b = { x: cx + 0.5, y: top, z: cz + 0.5, w: 1, d: 1, th: 1, t: 'stone_brick' };
@@ -2778,6 +3145,7 @@
           type: 'hit', victim: target.id, dmg: amount, crit: !!crit,
           kb: (w && w.kb) || 0.135, yaw: yaw, by: byId,
           weapon: (w && w.id) || 'sword',
+          stun: w && w.id === 'spear' ? (w.stun || 18) : 0,
         });
         target.hitFlash = 12;
         this.world.spark(target.st.x, target.st.y + 1.1, target.st.z, crit ? 0xffd23f : 0xff5c5c, crit ? 12 : 7, 3);
@@ -2785,6 +3153,7 @@
       }
       const applied = C.applyDamage(target, amount);
       if (applied <= 0) return 0;
+      if (w && w.id === 'spear') C.stun(target, w.stun || 18);
       const yaw = Math.atan2(-(target.st.x - byEnt.st.x), -(target.st.z - byEnt.st.z));
       const kbMult = this.isSurvival() ? 0.35 : 1;
       const kb = ((w && w.kb) || 0.135) * kbMult;
@@ -2831,7 +3200,7 @@
     },
 
     botAttack(bot, target, dist, clear) {
-      if (!clear || bot.block) return false;
+      if (!clear || bot.block || bot.st.stun > 0) return false;
       const aim = Math.atan2(-(target.st.x - bot.st.x), -(target.st.z - bot.st.z));
       if (Math.abs(angleTo(bot.yaw, aim)) > 0.72) return false;
       const dmgMult = bot.dmgMult != null ? bot.dmgMult : 1;
@@ -2868,6 +3237,15 @@
         }
         const remain = Math.hypot(target.st.x - bot.st.x, target.st.z - bot.st.z);
         if (remain <= 5.8) this.combatHit(bot.id, bot, target, Math.max(1, Math.round((w.damage + 2) * dmgMult)), w, false);
+        return true;
+      }
+      if (dist > 8 && dist <= 44 && cd.missile <= 0 && Math.random() < (bot.superBot ? 0.12 : 0.055)) {
+        const w = C.weapon('missile');
+        cd.missile = (bot.superBot ? 8.5 : 12.5) + Math.random() * (bot.superBot ? 3 : 5);
+        bot.weapon = 'missile';
+        bot.swing = 1;
+        this.launchMissile(bot, target, { player: false });
+        VOX.Audio.play('missile', 'bot');
         return true;
       }
       const bowRange = (this.isSurvival() || bot.superBot) ? SURVIVAL_BOT_BOW_RANGE : 28;
@@ -3088,10 +3466,13 @@
       if (maxPot <= 0) return;
       if (bot.potions === undefined) bot.potions = maxPot;
       if (bot.potionCD === undefined) bot.potionCD = 0;
+      if (bot.potionUseCD === undefined) bot.potionUseCD = 0;
+      bot.potionUseCD = Math.max(0, bot.potionUseCD - dt);
       const threshold = bot.superBot ? SUPER_BOT_POTION_AT : 0.5;
-      if (bot.hp > 0 && bot.hp < maxHp * threshold && bot.potions > 0) {
+      if (bot.hp > 0 && bot.hp < maxHp * threshold && bot.potions > 0 && bot.potionUseCD <= 0) {
         bot.potions--;
         bot.hp = Math.min(maxHp, bot.hp + POTION_HEAL);
+        bot.potionUseCD = POTION_USE_CD;
         bot.hitFlash = 6;
         this.world.spark(bot.st.x, bot.st.y + 1, bot.st.z, 0x8be02a, 8, 2.4);
         VOX.Audio.play('cp', 'bot');
@@ -3425,6 +3806,10 @@
         sprintKey: moveDist > (bot.superBot ? 2.6 : 4.2) && !lowHp && !bot.block,
         yaw: bot.yaw, slow: 1,
       };
+      if (st.stun > 0) {
+        inp.f = inp.b = inp.l = inp.r = false;
+        inp.jumpPressed = inp.jump = inp.sprintKey = false;
+      }
       if (bot.waveEnemy && st.ground && inp.f && !st.grapple && this.botVoidAhead(bot, fx, fz) &&
           !this.botSafeStep(bot, fx, fz, 0.95)) {
         if (!this.botBridgeToward(bot, target)) {
@@ -3452,7 +3837,8 @@
       bot.target.x = st.x; bot.target.y = st.y; bot.target.z = st.z;
       bot.cur.x = st.x; bot.cur.y = st.y; bot.cur.z = st.z;
       bot.weapon = dist > 5.6 ? (clear ? 'bow' : 'spear') : dist > 3.05 && clear ? 'spear' : 'sword';
-      if (bot.block) bot.weapon = 'sword';
+      if (bot.cd.missile > 7) bot.weapon = 'missile';
+      if (bot.block || st.stun > 0) bot.weapon = 'sword';
       bot.swing = Math.max(0, bot.swing - dt * 5);
       this.updateBotRope(bot);
       this.updateBotLabel(bot);
@@ -3521,7 +3907,8 @@
       bot.target.x = st.x; bot.target.y = st.y; bot.target.z = st.z;
       bot.cur.x = st.x; bot.cur.y = st.y; bot.cur.z = st.z;
       bot.weapon = dist > 5.6 ? (clear ? 'bow' : 'spear') : dist > 3.05 && clear ? 'spear' : 'sword';
-      if (bot.block) bot.weapon = 'sword';
+      if (bot.cd.missile > 7) bot.weapon = 'missile';
+      if (bot.block || st.stun > 0) bot.weapon = 'sword';
       bot.swing = Math.max(0, bot.swing - dt * 5);
       this.updateBotRope(bot);
       this.updateBotLabel(bot);
@@ -3579,6 +3966,11 @@
         jump: false, sneak: false, sprintKey: dist > 5, yaw: bot.yaw, slow: 1,
         strafe: dist < 4 ? ai.strafe : 0,
       };
+      if (st.stun > 0) {
+        inp.f = inp.b = inp.l = inp.r = false;
+        inp.jumpPressed = inp.jump = inp.sprintKey = false;
+        inp.strafe = 0;
+      }
       const ev = P.tick(st, inp, this.pworld, this.voidY);
       if (st.on && st.on.mover) {
         st.x += st.on._dx || 0; st.y += st.on._dy || 0; st.z += st.on._dz || 0;
@@ -3587,8 +3979,17 @@
       bot.target.x = st.x; bot.target.y = st.y; bot.target.z = st.z;
       bot.cur.x = st.x; bot.cur.y = st.y; bot.cur.z = st.z;
       bot.weapon = 'sword';
+      if (bot.cd.missile > 7) bot.weapon = 'missile';
       bot.swing = Math.max(0, bot.swing - dt * 5);
-      if (dist < 3.05 && bot.cd.sword <= 0 && Math.abs(angleTo(bot.yaw, want)) < 0.9) {
+      if (st.stun <= 0 && dist > 8 && dist < 40 && bot.cd.missile <= 0 &&
+          Math.abs(angleTo(bot.yaw, want)) < 0.9 && this.botLineClear(st, target.st) && Math.random() < 0.02) {
+        bot.cd.missile = 13 + Math.random() * 5;
+        bot.weapon = 'missile';
+        bot.swing = 1;
+        this.launchMissile(bot, target, { player: false });
+        VOX.Audio.play('missile', 'bot');
+      }
+      if (st.stun <= 0 && dist < 3.05 && bot.cd.sword <= 0 && Math.abs(angleTo(bot.yaw, want)) < 0.9) {
         const w = C.weapon('sword');
         bot.cd.sword = 0.85 + Math.random() * 0.3;
         bot.swing = 1;
@@ -3631,7 +4032,7 @@
       bot.hp = bot.maxHp || C.MAX_HP; bot.invuln = 60; bot.lastHit = 0; bot.dead = false;
       bot.lastAttacker = null; bot.alert = null; bot.spawnDelay = 0;
       bot.botTargetId = null;
-      bot.potions = bot.superBot ? POTION_MAX : 0; bot.potionCD = 0;
+      bot.potions = bot.superBot ? POTION_MAX : 0; bot.potionCD = 0; bot.potionUseCD = 0;
       bot.hookPull = null; bot.hookTargetId = null; bot.hookTtl = 0;
       bot.block = false; bot.swing = 0; bot.weapon = 'sword'; bot.attackCD = 99;
       bot.yaw = s.yaw || 0; bot.targetYaw = bot.yaw; bot.pitch = 0; bot.ai = null;
@@ -3771,7 +4172,7 @@
 
     startGrapple() {
       const me = this.me;
-      if (!me || me.dead || me.finished || this.state !== 'playing' || me.st.grapple || this.playerHook) return;
+      if (!me || me.dead || me.finished || me.st.stun > 0 || this.state !== 'playing' || me.st.grapple || this.playerHook) return;
       if (this.grappleCD > 0) return;
       const eye = C.eye(me.st, !!this.keys.ShiftLeft);
       const dir = C.dirFrom(me.yaw, me.pitch);
@@ -4103,6 +4504,8 @@
       this.playerHook = null;
       this.arrows = [];
       this.arrowSeq = 0;
+      this.missiles = [];
+      this.missileSeq = 0;
       this.cracks = [];
       this.slidePressed = false;
       this.grappleHeld = false;
@@ -4267,10 +4670,10 @@
         vx: 0, vz: 0, ground: true, sprint: false,
         cp: 0, finished: false, finishTime: 0, _labelAt: 0,
         bot: isBot, superBot: superBot, botTargetId: null,
-        potions: superBot ? POTION_MAX : 0, potionCD: 0,
+        potions: superBot ? POTION_MAX : 0, potionCD: 0, potionUseCD: 0,
         ai: null, alert: null, hookPull: null, hookTargetId: null, hookTtl: 0,
         breakTarget: null, breakT: 0, spawnDelay: 0,
-        cd: { sword: 0, spear: 0, bow: 0, hook: 0, grapple: 0, build: 0, block: 0, cover: 0, break: 0, tower: 0 },
+        cd: { sword: 0, spear: 0, bow: 0, missile: 0, hook: 0, grapple: 0, build: 0, block: 0, cover: 0, break: 0, tower: 0 },
       };
     },
 
@@ -5045,6 +5448,18 @@
         this.onRemoteArrowEnd(msg);
         return;
       }
+      if (t === 'missile') {
+        this.onRemoteMissile(msg);
+        return;
+      }
+      if (t === 'missile_end') {
+        this.onRemoteMissileEnd(msg);
+        return;
+      }
+      if (t === 'missile_intercept') {
+        this.onMissileIntercept(msg);
+        return;
+      }
       if (t === 'hook') {
         if (msg.victim === this.myId) this.receiveHook(msg);
         return;
@@ -5422,6 +5837,10 @@
         for (let i = this.arrows.length - 1; i >= 0; i--) this.finishArrow(this.arrows[i], false);
         this.arrows = [];
       }
+      if (this.missiles) {
+        for (let i = this.missiles.length - 1; i >= 0; i--) this.finishMissile(this.missiles[i], false);
+        this.missiles = [];
+      }
       this.clearAllCracks();
       this.attackBuffer = 0;
       this.cancelSpearCharge();
@@ -5570,11 +5989,11 @@
         const slots = this.activeSlots();
         h.hotbar = slots.map((s, i) => ({ label: s.label, color: s.color, selected: i === this.selected }));
         if (this.mode === 'creative') {
-          h.hint = '<kbd>1-4</kbd> weapons | <kbd>5-9</kbd> + wheel: blocks | <kbd>LMB</kbd> break | <kbd>RMB</kbd> place | <kbd>M</kbd> save map | <kbd>Space</kbd>x2 jump';
+          h.hint = '<kbd>1-9</kbd> / wheel: slots | <kbd>LMB</kbd> break | <kbd>RMB</kbd> place | <kbd>M</kbd> save map | <kbd>Space</kbd>x2 jump';
         } else if (this.mode === 'survival') {
-          h.hint = '<kbd>1-4</kbd> weapons | <kbd>5-9</kbd> + wheel: blocks | <kbd>Q</kbd> heal | <kbd>LMB</kbd> attack / break placed blocks | <kbd>RMB</kbd> guard / place block | <kbd>C</kbd> slide | <kbd>E</kbd> grapple | revive by standing on teammate';
+          h.hint = '<kbd>1-5</kbd> weapons | <kbd>6</kbd> blocks | <kbd>Q</kbd> heal | <kbd>LMB</kbd> attack / break placed blocks | <kbd>RMB</kbd> guard / place block | <kbd>C</kbd> slide | <kbd>E</kbd> grapple | revive by standing on teammate';
         } else if (pvp) {
-          h.hint = '<kbd>1-4</kbd> weapons' + (this.allowBuild ? ' | <kbd>5-9</kbd> + wheel: blocks' : '') +
+          h.hint = '<kbd>1-5</kbd> weapons' + (this.allowBuild ? ' | <kbd>6</kbd> blocks' : '') +
             ' | <kbd>Q</kbd> heal | <kbd>LMB</kbd> attack / break placed blocks | <kbd>RMB</kbd> spear charge / guard / place block | <kbd>Tab</kbd> scores | <kbd>C</kbd> slide | <kbd>Space</kbd>x2 jump';
         } else if (this.mode === 'race') {
           h.hint = '<kbd>1-4</kbd> weapons | <kbd>LMB</kbd> bump rivals | <kbd>RMB</kbd> spear charge | <kbd>C</kbd> slide | <kbd>E</kbd> grapple';
@@ -5730,7 +6149,7 @@
           swing: this.swing, block: !!me.block, weapon: this.isBuildSlot() ? null : me.weapon,
         });
         this.localRig.root.visible = this.thirdPerson && !me.dead;
-        if (this.localRig.setHurtFlash) this.localRig.setHurtFlash(me.hitFlash > 0 ? 1 : 0);
+        if (this.localRig.setHurtFlash) this.localRig.setHurtFlash(me.hitFlash > 0 || me.st.stun > 0 ? 1 : 0);
       }
       if (this.remotes) {
         const shadowLimit = this.settings.quality === 'low' ? 0 : this.settings.quality === 'medium' ? 2 : 4;
@@ -5756,7 +6175,7 @@
             swing: e.swing, block: !!e.block, weapon: this.mode === 'bridge' ? null : e.weapon,
           });
           e.rig.root.visible = !e.dead;
-          if (e.rig.setHurtFlash) e.rig.setHurtFlash(e.hitFlash > 0 ? 1 : 0);
+          if (e.rig.setHurtFlash) e.rig.setHurtFlash(e.hitFlash > 0 || e.st.stun > 0 ? 1 : 0);
           if (e.hitFlash > 0) e.hitFlash--;
           if (!e._labelAt || now - e._labelAt > 400) {
             e._labelAt = now;

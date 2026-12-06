@@ -202,6 +202,40 @@
     });
   });
 
+  reg('light_planks', (ctx, S) => {
+    const rnd = mulberry32(1122);
+    const ph = S / 4;
+    loop(S, (x, y) => {
+      const row = Math.floor(y / ph);
+      const seam = y % ph === 0 || (row % 2 === 0 ? x === 0 : x === S / 2);
+      const hi = y % ph === 1;
+      const base = seam ? 0x9a7a52 : hi ? 0xe6d3a8 : 0xd5bf93;
+      px(ctx, x, y, shade(base, seam ? 1 : 0.93 + rnd() * 0.12));
+    });
+  });
+
+  reg('light_log_side', (ctx, S) => {
+    const rnd = mulberry32(1223);
+    loop(S, (x, y) => {
+      const streak = (x % 5 === 0 && rnd() > 0.2) || rnd() < 0.12;
+      const c = streak ? 0x8f7048 : 0xb79769;
+      px(ctx, x, y, shade(c, 0.92 + rnd() * 0.16));
+    });
+  });
+
+  reg('light_log_top', (ctx, S) => {
+    const rnd = mulberry32(1324);
+    loop(S, (x, y) => {
+      const dx = x - (S - 1) / 2;
+      const dy = y - (S - 1) / 2;
+      const d = Math.max(Math.abs(dx), Math.abs(dy));
+      let c = 0xe2cba0;
+      if (d > S * 0.4) c = 0x93724a;
+      else if (Math.round(d) % 3 === 0) c = 0xc9ae80;
+      px(ctx, x, y, shade(c, 0.96 + rnd() * 0.08));
+    });
+  });
+
   reg('log_side', (ctx, S) => {
     const rnd = mulberry32(1212);
     loop(S, (x, y) => {
@@ -606,7 +640,9 @@
     quartz: { all: 'quartz' },
     planks: { all: 'planks' },
     wood: { all: 'planks' },
+    light_planks: { all: 'light_planks' },
     log: { top: 'log_top', bottom: 'log_top', side: 'log_side' },
+    light_log: { top: 'light_log_top', bottom: 'light_log_top', side: 'light_log_side' },
     leaves: { all: 'leaves' },
     ice: { all: 'ice', transparent: true },
     packed_ice: { all: 'packed_ice' },
